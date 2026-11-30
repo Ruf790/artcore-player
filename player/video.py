@@ -18,10 +18,11 @@ class VideoWidget(QOpenGLWidget):
     wheel = Signal(int)                  # +1 / -1 steps
     moved = Signal()
 
-    def __init__(self, mpv_module, player, parent=None):
+    def __init__(self, mpv_module, player, parent=None, renderer: str = "auto"):
         super().__init__(parent)
         self._mpv = mpv_module
         self.player = player
+        self.renderer = renderer             # "auto" (gpu-next where libmpv has it) | "gpu" (the old renderer)
         self.ctx = None
         self._gpa = None
         self.setMouseTracking(True)
@@ -44,8 +45,14 @@ class VideoWidget(QOpenGLWidget):
             addr = ctx.getProcAddress(name.decode() if isinstance(name, bytes) else name)
             return int(addr) if addr else 0
         self._gpa = self._mpv.MpvGlGetProcAddressFn(get_proc_address)
+        extra = {}
+        if self.renderer == "gpu":
+            # 1.8.0: MPV_RENDER_PARAM_RENDERER (client API 2.7) — python-mpv does not know it yet; an older libmpv
+            # skips a parameter it does not know. Without it libmpv takes gpu-next if it starts, otherwise gpu.
+            self._mpv.MpvRenderParam.TYPES.setdefault("renderer", (23, str))
+            extra["renderer"] = "gpu"
         self.ctx = self._mpv.MpvRenderContext(self.player, "opengl",
-                                              opengl_init_params={"get_proc_address": self._gpa})
+                                              opengl_init_params={"get_proc_address": self._gpa}, **extra)
         self.ctx.update_cb = self._on_update
         self.ready.emit()
 

@@ -266,6 +266,16 @@ STRINGS = {
     "deint_no":       ("Никогда", "Never"),
     "set_tonemap":    ("HDR на обычном мониторе", "HDR on an SDR monitor"),
     "tm_auto":        ("Авто", "Auto"),
+    "set_renderer":   ("Отрисовка", "Renderer"),
+    "rend_auto":      ("gpu-next — с Dolby Vision (рекомендуется)", "gpu-next — with Dolby Vision (recommended)"),
+    "rend_gpu":       ("gpu — старая", "gpu — the old one"),
+    "set_renderer_hint": ("gpu-next показывает Dolby Vision в правильных цветах (профиль 5 без него зелёно-фиолетовый) "
+                          "и точнее переводит HDR в обычный. «gpu» — если с картинкой что-то не так. "
+                          "Меняется после перезапуска плеера.",
+                          "gpu-next shows Dolby Vision in its right colours (without it profile 5 is green and purple) "
+                          "and tone-maps HDR more accurately. «gpu» — if something is wrong with the picture. "
+                          "Takes effect after the player restarts."),
+    "restart_renderer": ("Отрисовка сменится после перезапуска плеера.", "The renderer changes after the player restarts."),
     "tm_bt2446a":     ("BT.2446a — естественные цвета", "BT.2446a — natural colours"),
     "tm_spline":      ("Spline — ярче, сочнее", "Spline — brighter, more vivid"),
     "tm_hable":       ("Hable — кинематографично", "Hable — filmic"),
@@ -337,6 +347,7 @@ STRINGS = {
     "about_version":  ("Версия {0}", "Version {0}"),
     "about_engine":   ("Движок", "Engine"),
     "about_decoding": ("Декодирование", "Decoding"),
+    "about_renderer": ("Отрисовка", "Renderer"),
     "about_hw":       ("аппаратное ({0})", "hardware ({0})"),
     "about_sw":       ("программное", "software"),
     "about_portable": ("портативная версия", "portable"),

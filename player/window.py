@@ -145,7 +145,7 @@ class PlayerWindow(QMainWindow):
         # ── stage: video + overlays
         self.stage = Stage(self)
         self.setCentralWidget(self.stage)
-        self.video = VideoWidget(mpv_module, self.mpv, self.stage)
+        self.video = VideoWidget(mpv_module, self.mpv, self.stage, cfg.get("renderer", "auto"))
         self.video.clicked.connect(lambda: self.toggle_pause() if self.path else None)
         self.video.double_clicked.connect(self.toggle_fullscreen)
         self.video.context_menu.connect(self.show_context_menu)
@@ -218,7 +218,9 @@ class PlayerWindow(QMainWindow):
     def _make_mpv(self):
         cfg = self.cfg
         shots = cfg.get("screenshot_dir") or os.path.join(winint.pictures_dir(), "ArtCore Player")
+        self.renderer_used = ""                    # gpu-next | gpu — from libmpv's "Using the … renderer." line
         m = self.mpvmod.MPV(
+            log_handler=self._mpv_log, loglevel="v",   # only until the render context exists (_video_ready)
             vo="libmpv", hwdec="auto-safe" if cfg.get("hwdec", True) else "no",
             keep_open="yes", idle="yes", osc=False, input_default_bindings=False, input_vo_keyboard=False,
             config=False, terminal=False, ytdl=False,
@@ -244,6 +246,21 @@ class PlayerWindow(QMainWindow):
                 pass
         m.event_callback("end-file")(end_file)
         return m
+
+    def _mpv_log(self, level, prefix, text):
+        """mpv's thread. 1.8.0: catch which renderer the render API took (gpu-next draws Dolby Vision)."""
+        if str(prefix).endswith("libmpv_render") and str(text).startswith("Using the "):
+            self.renderer_used = str(text).split()[2]
+
+    def renderer_name(self) -> str:
+        """gpu-next | gpu: what draws the picture."""
+        if self.renderer_used:
+            return self.renderer_used
+        try:
+            return "gpu-next" if self.mpvmod._mpv_client_api_version() >= (2, 7) and \
+                self.cfg.get("renderer", "auto") != "gpu" else "gpu"
+        except Exception:
+            return "gpu"
 
     def _get(self, name, default=None):
         """A playback property (mpv["x"] in python-mpv would read the *option* x instead)."""
@@ -506,9 +523,17 @@ class PlayerWindow(QMainWindow):
         self.play_index(idx)
 
     def _video_ready(self):
+        # the "Using the … renderer." line is out: verbose messages are not needed any more
+        QTimer.singleShot(1500, lambda: self._quiet_log())
         if self._pending_index is not None:
             idx, self._pending_index = self._pending_index, None
             self.play_index(idx)
+
+    def _quiet_log(self):
+        try:
+            self.mpv.set_loglevel("error")
+        except Exception:
+            pass
 
     def play_index(self, idx: int):
         if not (0 <= idx < len(self.playlist)):
@@ -655,10 +680,12 @@ class PlayerWindow(QMainWindow):
         elif name == "track-list":
             self.tracks = list(val or [])
             self._update_badges()
+            if self.path and self.thumbs.hdr != "dovi" and self._hdr_kind(None) == "dovi":
+                self.thumbs.set_file(self.path, "dovi")         # the track list came after video-params
         elif name in ("video-params", "audio-params"):
             self._update_badges()
             if name == "video-params" and val and self.path:
-                self.thumbs.set_file(self.path, str(val.get("gamma") or "") in ("pq", "hlg"))
+                self.thumbs.set_file(self.path, self._hdr_kind(val))
             if name == "audio-params":
                 self.apply_audio(quiet=True)
         elif name == "chapter-list":
@@ -1120,13 +1147,20 @@ class PlayerWindow(QMainWindow):
         except Exception as e:
             self.toast.show_text(t("shot_fail", e), 2500)
 
+    def _hdr_kind(self, vp: dict | None):
+        """False | True (HDR10 / HLG) | "dovi" (Dolby Vision) — for the previews and the sheet of frames."""
+        vt = next((tr for tr in self.tracks if tr.get("type") == "video" and tr.get("selected")), {})
+        if vt.get("dolby-vision-profile"):
+            return "dovi"
+        return str((vp or {}).get("gamma") or "") in ("pq", "hlg")
+
     def sheet_dialog(self):
         """A sheet of frames from the whole video in one picture (Ctrl+Shift+S)."""
         if not self.path or not os.path.exists(self.path):          # a local file only (not a stream)
             return None
         from .dialogs import SheetDialog
         vp = self._get("video-params", {}) or {}
-        d = SheetDialog(self, self.path, str(vp.get("gamma") or "") in ("pq", "hlg"))
+        d = SheetDialog(self, self.path, self._hdr_kind(vp))
         self._sheet_dlg = d
         d.show()
         return d
@@ -1961,6 +1995,8 @@ class PlayerWindow(QMainWindow):
             self.jl_timer.start()
             if d.lang_changed:
                 QMessageBox.information(self, APP_TITLE, t("restart_lang"))
+            elif d.renderer_changed:
+                QMessageBox.information(self, APP_TITLE, t("restart_renderer"))
 
     def about_dialog(self):
         from .dialogs import AboutDialog

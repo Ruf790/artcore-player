@@ -14,6 +14,9 @@ from . import grab
 TONEMAP = ("lavfi=[scale=%d:-2,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
            "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]")
 PLAIN = "scale=w=%d:h=-2"
+# 1.8.0: Dolby Vision through FFmpeg's libplacebo filter (as in thumbs.py); without Vulkan mpv skips it
+DOVI = ("lavfi=[libplacebo=w=%d:h=-2:format=yuv420p:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
+        "range=tv:tonemapping=auto:apply_dolbyvision=1]")
 
 BG = (24, 24, 27)
 FG = (235, 235, 235)
@@ -177,8 +180,8 @@ class SheetMaker(QObject):
         threading.Thread(target=self._run, args=(path, out, cols, rows, width, hdr, stamp, header, quality),
                          daemon=True, name="sheet").start()
 
-    def grab(self, path: str, count: int, tile_w: int, hdr: bool, tick=None):
-        """(frames [(sec, PIL.Image)], header lines) from a second mpv."""
+    def grab(self, path: str, count: int, tile_w: int, hdr, tick=None):
+        """(frames [(sec, PIL.Image)], header lines) from a second mpv. hdr: False | True | "dovi"."""
         import locale
         locale.setlocale(locale.LC_NUMERIC, "C")
         m = self.mpvmod.MPV(vo="null", ao="null", aid="no", sid="no", pause=True, hr_seek="yes",
@@ -188,7 +191,7 @@ class SheetMaker(QObject):
         m.event_callback("playback-restart")(lambda _e: restart.set())
         frames = []
         try:
-            m.vf = (TONEMAP % tile_w) if hdr else (PLAIN % tile_w)
+            m.vf = (DOVI if hdr == "dovi" else TONEMAP if hdr else PLAIN) % tile_w
             m.play(path)
             if not restart.wait(15):
                 raise RuntimeError("the file did not open")
@@ -207,9 +210,21 @@ class SheetMaker(QObject):
                 if not restart.wait(10):
                     continue
                 try:
-                    frames.append((sec, grab.frame(m, "video")))
+                    img = grab.frame(m, "video")
                 except Exception:
-                    pass
+                    img = None
+                if img is not None and hdr == "dovi" and img.width > tile_w + 2:
+                    # mpv skipped the libplacebo filter (no Vulkan): zscale from here on, this frame again
+                    hdr = True
+                    m.vf = TONEMAP % tile_w
+                    restart.clear()
+                    m.command("seek", sec, "absolute+exact")
+                    try:
+                        img = grab.frame(m, "video") if restart.wait(10) else None
+                    except Exception:
+                        img = None
+                if img is not None:
+                    frames.append((sec, img))
                 if tick:
                     tick(i + 1, count)
         finally:

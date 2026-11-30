@@ -62,6 +62,13 @@ def selftest() -> int:
         ver = win.mpv.mpv_version
         ff = win.mpv.ffmpeg_version
         lines = [f"OK {VERSION} {ver} ffmpeg {ff}"]
+        api = mpvmod._mpv_client_api_version()
+        lines.append("client API %d.%d, renderer: %s" % (api + (win.renderer_name(),)))
+        if api < (2, 7):           # 1.8.0: the render API without gpu-next draws Dolby Vision 5 green and purple
+            raise RuntimeError("libmpv %d.%d has no gpu-next in the render API (needs client API 2.7)" % api)
+        from .thumbs import chain
+        if "libplacebo" not in chain("dovi") or "zscale" not in chain(True):
+            raise RuntimeError("preview chains")
         from . import audio
         af = audio.build("dialog", [0] * 10, 2, "", True)
         win.mpv.af = af                                  # libmpv takes the upmix chain

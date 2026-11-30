@@ -44,6 +44,7 @@ DEFAULTS = {
     "deband":        False,
     "deinterlace":   "auto",        # auto | yes | no
     "tone_mapping":  "auto",        # auto | bt.2446a | spline | hable | mobius
+    "renderer":      "auto",        # 1.8.0: auto (gpu-next where libmpv has it: Dolby Vision) | gpu (the old one)
     "screenshot_format": "png",     # png | jpg | webp
     "screenshot_subs": True,
     "sheet":         {"cols": 4, "rows": 5, "width": 1920, "format": "jpg", "stamp": True, "header": True},

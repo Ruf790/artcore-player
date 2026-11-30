@@ -4,6 +4,9 @@ Video player for Windows on the **mpv** engine (libmpv) with a modern Qt interfa
 [ArtCore Client](https://github.com/Ruf790/artcore-torrent-client).
 
 - plays everything mpv plays: HEVC / AV1 / VP9, 4K, HDR10 / HLG / Dolby Vision (tone-mapped to SDR), any containers
+- Dolby Vision in its right colours, profile 5 too (WEB-DL «DV» without HDR10 underneath): the picture is drawn by
+  mpv's gpu-next renderer (libplacebo); frame previews and the sheet of frames go through FFmpeg's libplacebo filter.
+  Settings → Video → Renderer switches back to the old «gpu» one
 - all audio tracks and subtitles (embedded and external, auto-loaded by name), subtitle delay and size
 - controls float over the picture and hide while you watch; subtitles move up while the controls are shown
 - badges with the format: 4K · HDR10 · HEVC · 5.1 · TrueHD
