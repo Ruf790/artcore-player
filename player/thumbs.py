@@ -13,6 +13,16 @@ WIDTH = 256
 TONEMAP = ("lavfi=[scale=%d:-2,zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
            "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]" % WIDTH)
 PLAIN = "scale=w=%d:h=-2" % WIDTH
+# 1.8.0: Dolby Vision (profile 5 has no HDR10 picture underneath — zscale shows it green and purple): FFmpeg's
+# libplacebo filter applies the Dolby Vision metadata (mpv hands it over as frame side data) and tone-maps to SDR.
+# It needs Vulkan; where it cannot start, mpv skips the filter — the frame then comes back full size (see _run).
+DOVI = ("lavfi=[libplacebo=w=%d:h=-2:format=yuv420p:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
+        "range=tv:tonemapping=auto:apply_dolbyvision=1]" % WIDTH)
+
+
+def chain(hdr) -> str:
+    """hdr: False | True (HDR10 / HLG) | "dovi" (Dolby Vision)."""
+    return DOVI if hdr == "dovi" else TONEMAP if hdr else PLAIN
 
 
 class Thumbnailer(QObject):
@@ -23,7 +33,8 @@ class Thumbnailer(QObject):
         self.mpvmod = mpv_module
         self.hwdec = hwdec
         self.path = ""
-        self.hdr = False
+        self.hdr = False                        # False | True | "dovi"
+        self._no_placebo = False                # the libplacebo filter did not start once: zscale from then on
         self.cache: dict[tuple[str, float], QImage] = {}
         self._want: tuple[str, float] | None = None
         self._wake = threading.Event()
@@ -31,7 +42,7 @@ class Thumbnailer(QObject):
         self._thread: threading.Thread | None = None
 
     # ── GUI thread ────────────────────────────────────────────
-    def set_file(self, path: str, hdr: bool):
+    def set_file(self, path: str, hdr):
         self.path, self.hdr = path, hdr
         self._want = None
 
@@ -73,13 +84,14 @@ class Thumbnailer(QObject):
                 if self._stop or want is None or want in self.cache:
                     continue
                 path, sec = want
-                if loaded != (path, self.hdr):
-                    m.vf = TONEMAP if self.hdr else PLAIN
+                hdr = True if self.hdr == "dovi" and self._no_placebo else self.hdr
+                if loaded != (path, hdr):
+                    m.vf = chain(hdr)
                     restart.clear()
                     m.play(path)
                     if not restart.wait(8):
                         continue
-                    loaded = (path, self.hdr)
+                    loaded = (path, hdr)
                 restart.clear()
                 m.command("seek", sec, "absolute+keyframes")
                 if not restart.wait(4):
@@ -87,6 +99,12 @@ class Thumbnailer(QObject):
                 try:
                     pil = grab.frame(m, "video")
                 except Exception:
+                    continue
+                if hdr == "dovi" and pil.width > WIDTH + 2:     # mpv skipped libplacebo: tone-map with zscale
+                    self._no_placebo = True
+                    loaded = (None, None)
+                    self._want = want
+                    self._wake.set()
                     continue
                 data = pil.tobytes()
                 img = QImage(data, pil.width, pil.height, pil.width * 3, QImage.Format_RGB888).copy()

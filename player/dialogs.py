@@ -86,6 +86,7 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.cfg = cfg
         self.lang_changed = False
+        self.renderer_changed = False
         self.reset_all = False
         self.setWindowTitle(t("settings") + " — " + APP_TITLE)
         self.setMinimumWidth(820)
@@ -127,6 +128,9 @@ class SettingsDialog(QDialog):
         f.addRow(t("set_deint"), self.deint)
         self.tonemap = _combo([(v, t(k)) for v, k in TONEMAP], c.get("tone_mapping", "auto"))
         f.addRow(t("set_tonemap"), self.tonemap)
+        self.renderer = _combo([("auto", t("rend_auto")), ("gpu", t("rend_gpu"))], c.get("renderer", "auto"))
+        f.addRow(t("set_renderer"), self.renderer)
+        f.addRow(_hint(t("set_renderer_hint")))
         self.deband = _check(t("set_deband"), c.get("deband"))
         self.smooth = _check(t("smooth") + "  (H)", c.get("smooth"))
         f.addRow(self.deband)
@@ -288,6 +292,7 @@ class SettingsDialog(QDialog):
         c = self.cfg
         lang = self.lang.currentData()
         self.lang_changed = lang != c.get("language")
+        self.renderer_changed = self.renderer.currentData() != c.get("renderer", "auto")
         font = "" if self.font.currentIndex() == 0 else self.font.currentFont().family()
         c.update(language=lang, resume=self.resume.isChecked(), autoplay_next=self.autonext.isChecked(),
                  keep_speed=self.keep_speed.isChecked(), start_fullscreen=self.start_full.isChecked(),
@@ -295,6 +300,7 @@ class SettingsDialog(QDialog):
                  seek_step=int(self.seek_step.currentData()), alang=self.alang.text().strip(),
                  hwdec=self.hwdec.isChecked(), quality=self.quality.currentData(),
                  deinterlace=self.deint.currentData(), tone_mapping=self.tonemap.currentData(),
+                 renderer=self.renderer.currentData(),
                  deband=self.deband.isChecked(), smooth=self.smooth.isChecked(),
                  screenshot_dir=self.shots.text().strip(), screenshot_format=self.shot_fmt.currentData(),
                  screenshot_subs=self.shot_subs.isChecked(),
@@ -435,6 +441,9 @@ class AboutDialog(QDialog):
             except Exception:
                 hw = ""
         rows.append((t("about_engine"), (mv or "mpv") + (f"  ·  FFmpeg {ff}" if ff else "")))
+        if mpv is not None:
+            rend = self.win.renderer_name()
+            rows.append((t("about_renderer"), rend + ("  ·  Dolby Vision" if rend == "gpu-next" else "")))
         if mpv is not None and getattr(self.win, "path", ""):
             rows.append((t("about_decoding"), t("about_hw", hw) if hw and hw != "no" else t("about_sw")))
         rows.append(("Qt", f"{qVersion()}  ·  PySide6 {PySide6.__version__}  ·  Python {platform.python_version()}"))

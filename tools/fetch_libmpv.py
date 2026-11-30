@@ -1,5 +1,9 @@
-"""Download libmpv-2.dll (Windows x86-64) from the latest shinchiro/mpv-winbuild-cmake release
-into ./libmpv/. Used by CI and build.bat; needs 7-Zip (7z.exe) or `pip install py7zr`.
+"""Download libmpv-2.dll (Windows x86-64) into ./libmpv/: the newest build of shinchiro/mpv-winbuild-cmake and
+zhongfly/mpv-winbuild (the same build scripts, zhongfly builds every day). Used by CI and build.bat; needs 7-Zip
+(7z.exe) or `pip install py7zr`.
+
+1.8.0: the newest of the two — mpv's render API (what the player draws with) has the gpu-next renderer since
+2026-11-22 (client API 2.7): Dolby Vision profile 5 in its right colours. Older builds draw it green and purple.
 
 Usage: python tools/fetch_libmpv.py [--v3]     (--v3 = build for CPUs with AVX2, faster, not for old PCs)
 """
@@ -14,7 +18,7 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "libmpv")
-API = "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest"
+SOURCES = ("shinchiro/mpv-winbuild-cmake", "zhongfly/mpv-winbuild")
 
 
 def _get(url: str, accept: str = "application/vnd.github+json"):
@@ -25,17 +29,30 @@ def _get(url: str, accept: str = "application/vnd.github+json"):
     return urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
 
 
+def _latest(repo: str, pat: re.Pattern) -> tuple[str, str, dict] | None:
+    """(build date YYYYMMDD, release tag, asset) of a repo's latest release, None if it has no such asset."""
+    try:
+        with _get(f"https://api.github.com/repos/{repo}/releases/latest") as r:
+            rel = json.load(r)
+    except Exception as e:
+        print(f"{repo}: {e}")
+        return None
+    for a in rel.get("assets", []):
+        m = pat.match(a["name"])
+        if m:
+            return m.group(1), rel.get("tag_name", ""), a
+    print(f"{repo}: no mpv-dev asset in {rel.get('tag_name')}")
+    return None
+
+
 def main() -> int:
     v3 = "--v3" in sys.argv
-    with _get(API) as r:
-        rel = json.load(r)
-    pat = re.compile(r"^mpv-dev-x86_64-v3-\d{8}-git-[0-9a-f]+\.7z$" if v3 else r"^mpv-dev-x86_64-\d{8}-git-[0-9a-f]+\.7z$")
-    assets = [a for a in rel.get("assets", []) if pat.match(a["name"])]
-    if not assets:
-        print("no mpv-dev asset in", rel.get("tag_name"), [a["name"] for a in rel.get("assets", [])])
+    pat = re.compile(r"^mpv-dev-x86_64-v3-(\d{8})-git-[0-9a-f]+\.7z$" if v3 else r"^mpv-dev-x86_64-(\d{8})-git-[0-9a-f]+\.7z$")
+    found = [(b[0], repo, b[1], b[2]) for repo in SOURCES if (b := _latest(repo, pat))]
+    if not found:
         return 1
-    a = assets[0]
-    print("libmpv:", rel.get("tag_name"), a["name"], f"{a['size'] / 1e6:.1f} MB")
+    date, repo, tag, a = max(found, key=lambda x: x[0])        # the newest build wins
+    print("libmpv:", repo, tag, a["name"], f"{a['size'] / 1e6:.1f} MB")
     tmp = tempfile.mkdtemp()
     arc = os.path.join(tmp, a["name"])
     with _get(a["browser_download_url"], "application/octet-stream") as r, open(arc, "wb") as f:
@@ -55,7 +72,7 @@ def main() -> int:
         print("libmpv-2.dll not found in", a["name"])
         return 1
     with open(os.path.join(OUT, "VERSION.txt"), "w", encoding="utf-8") as f:
-        f.write(f"{rel.get('tag_name')} {a['name']}\n")
+        f.write(f"{repo} {tag} {a['name']}\n")
     print("saved", dll, f"{os.path.getsize(dll) / 1e6:.1f} MB")
     return 0
 
