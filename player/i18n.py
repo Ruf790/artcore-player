@@ -79,6 +79,8 @@ STRINGS = {
     "shot_fail":      ("Не удалось сохранить скриншот: {0}", "Could not save the screenshot: {0}"),
     "stats":          ("Информация о файле", "File info"),
     "stats_na":       ("Информация недоступна", "Info is not available"),
+    "prompt":         ("Промт", "Prompt"),
+    "prompt_na":      ("В файле нет вшитого промта", "No prompt stored in this file"),
     "show_in_folder": ("Показать в папке", "Show in folder"),
     "settings":       ("Настройки", "Settings"),
     "keys":           ("Горячие клавиши", "Keyboard shortcuts"),
