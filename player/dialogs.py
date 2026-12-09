@@ -483,6 +483,37 @@ KEYS = [
 ]
 
 
+class PromptDialog(QDialog):
+    """Показывает вшитый в файл промт (метаданные comment/description) с кнопкой копирования.
+    Вшивается генератором (ArtCore / Minimax H3 Workspace); сюда попадает готовым."""
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("prompt") + " — " + APP_TITLE)
+        self.setMinimumWidth(520)
+        self._text = text
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 14)
+        lay.setSpacing(10)
+        view = QTextBrowser()
+        view.setPlainText(text)
+        view.setMinimumHeight(170)
+        lay.addWidget(view)
+        bb = QDialogButtonBox()
+        self.copy_btn = bb.addButton(t("about_copy"), QDialogButtonBox.ActionRole)
+        self.copy_btn.setIcon(style.icon("fa6s.copy"))
+        self.copy_btn.clicked.connect(self._copy)
+        close = bb.addButton(QDialogButtonBox.Close)
+        close.setText(t("close"))
+        close.setObjectName("primary")
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _copy(self):
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(self._text)
+        self.copy_btn.setText(t("about_copied"))
+
+
 class KeysDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)

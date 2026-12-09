@@ -1171,6 +1171,19 @@ class PlayerWindow(QMainWindow):
         except Exception:
             self.toast.show_text(t("stats_na"))
 
+    def show_prompt(self):
+        """Промт, вшитый в метаданные файла (поле comment/description) — показываем с копированием."""
+        md = self._get("metadata", {}) or {}
+        text = ""
+        if isinstance(md, dict):
+            low = {str(k).lower(): v for k, v in md.items()}
+            text = str(low.get("comment") or low.get("description") or "").strip()
+        if not text:
+            self.toast.show_text(t("prompt_na"))
+            return
+        from .dialogs import PromptDialog
+        PromptDialog(text, self).exec()
+
     def cycle(self, kind: str):
         items = [tr for tr in self.tracks if tr.get("type") == kind]
         if not items:
@@ -1716,6 +1729,7 @@ class PlayerWindow(QMainWindow):
         if self.path and not self.disc and os.path.isfile(self.path):
             m.addAction(style.icon("fa6s.arrow-up-right-from-square"), t("convert_open"), self.open_in_convert)
         m.addAction(style.icon("fa6s.circle-info"), t("stats") + "\tI", self.toggle_stats)
+        m.addAction(style.icon("fa6s.quote-left"), t("prompt"), self.show_prompt)
         if self.path and os.path.exists(self.path):
             m.addAction(style.icon("fa6s.folder-open"), t("show_in_folder"), lambda: winint.show_in_explorer(self.path))
         m.addSeparator()
