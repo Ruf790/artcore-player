@@ -365,6 +365,7 @@ class PlayerWindow(QMainWindow):
 
     def _lazy_menu(self, fill) -> QMenu:
         m = QMenu(self)
+        m.setWindowFlag(Qt.WindowStaysOnTopHint, True)   # в полноэкранном режиме меню не должно уходить за окно (Windows)
         m.aboutToShow.connect(lambda: (m.clear(), fill(m)))
         m.aboutToShow.connect(self.poke)
         return m
@@ -1060,6 +1061,7 @@ class PlayerWindow(QMainWindow):
 
     def _chapters_popup(self, pos: QPoint):
         m = QMenu(self)
+        m.setWindowFlag(Qt.WindowStaysOnTopHint, True)   # поверх полноэкранного окна (Windows)
         self._fill_chapters_menu(m)
         m.exec(pos)
 
@@ -1742,6 +1744,7 @@ class PlayerWindow(QMainWindow):
 
     def show_context_menu(self, pos: QPoint):
         m = QMenu(self)
+        m.setWindowFlag(Qt.WindowStaysOnTopHint, True)   # иначе в полноэкранном режиме меню уходит за окно (Windows)
         m.addAction(style.icon("fa6s.file-video"), t("open_file") + "\tCtrl+O", self.open_dialog)
         m.addAction(style.icon("fa6s.folder-open"), t("open_folder"), self.open_folder_dialog)
         m.addAction(style.icon("fa6s.globe"), t("open_url") + "\tCtrl+U", self.open_url_dialog)
