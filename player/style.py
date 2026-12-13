@@ -144,6 +144,8 @@ QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url(%CHECK%); }}
 QLineEdit, QComboBox {{ background: {PANEL2}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px 9px; }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
+QTextEdit, QPlainTextEdit, QTextBrowser {{ background: {PANEL}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px;
+    selection-background-color: {ACCENT}; selection-color: #ffffff; }}
 QSpinBox {{ background: {PANEL2}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px;
             padding: 6px 24px 6px 9px; min-width: 34px; selection-background-color: {ACCENT}; selection-color: #ffffff; }}
 QSpinBox:focus {{ border-color: {ACCENT}; }}
