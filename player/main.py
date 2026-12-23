@@ -73,6 +73,26 @@ def selftest() -> int:
         af = audio.build("dialog", [0] * 10, 2, "", True)
         win.mpv.af = af                                  # libmpv takes the upmix chain
         lines.append("upmix: " + af)
+        # 2.0.0: every new filter is in this libmpv, the shaders are in the build, Settings opens
+        for c in ({"levels": {"center": 130}}, {"bass": True}, {"bass": True, "bass_cut": True},
+                  {"denoise": "strong", "clarity": True}, {"upmix_center": 60}):
+            win.mpv.af = audio.build("off", [0] * 10, 2 if "upmix_center" in c else 6, "", "upmix_center" in c, c)
+        win.mpv.af = ""
+        win.cfg.update(upscale="strong", sharpen=50)
+        if len(win.shader_files()) != 2:
+            raise RuntimeError("shaders are missing: " + config.shaders_dir())
+        win.apply_shaders()
+        for name in ("secondary-sid", "secondary-sub-visibility", "audio-spdif", "audio-format", "audio-samplerate"):
+            win.mpv[name]
+        win.mpv.command("osd-overlay", 7, "ass-events", "{\\an8}test", 1280, 720)
+        win.mpv.command("osd-overlay", 7, "none", "", 0, 0)
+        from .settings import SettingsDialog
+        d = SettingsDialog(win.cfg, win, win._get("audio-device-list", []) or [])
+        for page in list(d._index):
+            d.go(page)
+            app.processEvents()
+        d.close()
+        lines.append(f"2.0: {len(d._index)} pages, shaders at {config.shaders_dir()}")
         from .widgets import fmt_precise, parse_goto
         if fmt_precise(514.208) != "0:08:34.208" or parse_goto("200", 23.976) != 200 / 23.976 \
                 or parse_goto("8:34.208", 0) != 514.208 or parse_goto("abc", 24) is not None:

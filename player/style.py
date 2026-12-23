@@ -143,6 +143,9 @@ QCheckBox::indicator {{ width: 17px; height: 17px; border-radius: 5px; border: 1
 QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
 QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url(%CHECK%); }}
 QLineEdit, QComboBox {{ background: {PANEL2}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px 9px; }}
+QComboBox {{ padding-right: 22px; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: url(%DOWN%); width: 8px; height: 8px; }}
 QLineEdit:focus, QComboBox:focus {{ border-color: {ACCENT}; }}
 QTextEdit, QPlainTextEdit, QTextBrowser {{ background: {PANEL}; color: {TEXT}; border: 1px solid {BORDER}; border-radius: 8px; padding: 6px;
     selection-background-color: {ACCENT}; selection-color: #ffffff; }}

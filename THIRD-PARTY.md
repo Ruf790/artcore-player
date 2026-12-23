@@ -13,6 +13,7 @@ It contains the following components:
 | [comtypes](https://github.com/enthought/comtypes) | taskbar Jump List | MIT |
 | [QtAwesome](https://github.com/spyder-ide/qtawesome) | icons | MIT |
 | [Font Awesome Free](https://fontawesome.com) (inside QtAwesome) | icon font | SIL OFL 1.1 (font), CC BY 4.0 (icons) |
+| [FSRCNNX](https://github.com/igv/FSRCNN-TensorFlow) by igv (`shaders/FSRCNNX_*.glsl`) | neural upscaling on the graphics card | LGPL v3 or later |
 | Python | runtime | PSF License |
 
 The source code of mpv and of the libraries it is built from is available from the projects above;

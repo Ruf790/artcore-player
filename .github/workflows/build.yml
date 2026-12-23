@@ -16,6 +16,24 @@ permissions:
   contents: write
 
 jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ffmpeg libmpv2 xvfb libegl1 libgl1 libgl1-mesa-dri libxcb-cursor0 libxkbcommon-x11-0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-image0 libxcb-render-util0 libxcb-xkb1
+          python -m pip install -r requirements.txt pytest
+      - name: Tests (the real window, a film, the sound filters through ffmpeg)
+        env:
+          QT_QPA_PLATFORM: xcb
+        run: xvfb-run -a -s "-screen 0 1400x900x24" python -m pytest -q tests
+
   windows:
     runs-on: windows-latest
     steps:
@@ -70,6 +88,7 @@ jobs:
           --icon assets/icon.ico
           --version-file version_info.txt
           --add-binary "libmpv/libmpv-2.dll;."
+          --add-data "assets/shaders;shaders"
           --collect-data qtawesome
           --exclude-module PySide6.QtQml
           --exclude-module PySide6.QtQuick
