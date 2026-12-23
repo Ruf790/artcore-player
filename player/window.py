@@ -14,15 +14,16 @@ from . import APP_TITLE, AUDIO_EXT, DISC_EXT, SUB_EXT, VIDEO_EXT, VERSION, confi
 from .dialogs import CHANNELS as CHANNEL_KEYS, CODEPAGES
 from .i18n import lang_name, t
 from .video import VideoWidget
-from . import audio
+from . import audio, keys, phrases
 from .widgets import (GradientPanel, Pulse, PlaylistPanel, SeekBar, SeekPreview, Toast, ctl_button,
                       fmt_precise, fmt_time, parse_goto)
 
+PICTURE_SUBS = ("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub")
 MEDIA_EXT = VIDEO_EXT + AUDIO_EXT
 SPEEDS = (0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0)
 OBSERVED = ("time-pos", "duration", "pause", "volume", "mute", "track-list", "chapter-list", "video-params",
             "audio-params", "eof-reached", "media-title", "speed", "demuxer-cache-state", "idle-active",
-            "aid", "sid", "path", "chapter")
+            "aid", "sid", "path", "chapter", "secondary-sub-text")
 
 
 def natural_key(s: str):
@@ -110,6 +111,10 @@ class Stage(QWidget):
 
 
 class PlayerWindow(QMainWindow):
+    phrases_ready = Signal()
+    phrases_part = Signal(int)
+    _phrases_got = Signal(int, object, str)      # from the reading thread: which reading, the lines, an error
+
     def __init__(self, mpv_module, cfg: dict):
         super().__init__()
         self.cfg = cfg
@@ -137,6 +142,16 @@ class PlayerWindow(QMainWindow):
         self.bridge.update.connect(self._on_update_result)
         self.update_info: dict | None = None
         self._af = None
+        self._draft: dict | None = None         # Settings is open: the sound of its draft is heard
+        self.phrases: list | None = None        # the lines of the subtitle track in use (None = not read)
+        self.phrases_error = ""
+        self._ph_key = None                     # the track they belong to
+        self._ph_run = 0
+        self._phrases_got.connect(self._phrases_read)
+        self._ph_then = None
+        self._ph_stop_at = None                 # the end of a repeated line: pause there
+        self._sub2_text = ""
+        self._sub2_own: object = None           # chosen in the menu for this file: None = by language, 0 = off, id
         self._chapters: list[dict] = []
         self.disc: tuple[str, str] | None = None
         self.disc_title: int | None = None      # None = the longest title (the film)
@@ -146,10 +161,10 @@ class PlayerWindow(QMainWindow):
         self.stage = Stage(self)
         self.setCentralWidget(self.stage)
         self.video = VideoWidget(mpv_module, self.mpv, self.stage, cfg.get("renderer", "auto"))
-        self.video.clicked.connect(lambda: self.toggle_pause() if self.path else None)
-        self.video.double_clicked.connect(self.toggle_fullscreen)
+        self.video.clicked.connect(lambda: self.run_key("Click") if self.path else None)
+        self.video.double_clicked.connect(lambda: self.toggle_fullscreen() if self.mini else self.run_key("DoubleClick"))
         self.video.context_menu.connect(self.show_context_menu)
-        self.video.wheel.connect(lambda d: self.change_volume(int(self.cfg.get("vol_step", 5)) * d))
+        self.video.mouse.connect(self.run_key)
         self.video.moved.connect(self.poke)
         self.video.ready.connect(self._video_ready)
         self._pending_index: int | None = None
@@ -284,7 +299,7 @@ class PlayerWindow(QMainWindow):
         self.chapter_lbl = QLabel()
         self.chapter_lbl.setStyleSheet("color: rgba(255,255,255,190); font-size: 9.5pt; background: transparent;")
         self.chapter_lbl.setCursor(Qt.PointingHandCursor)
-        self.chapter_lbl.setToolTip(t("chapters") + " (PgUp / PgDn)")
+        self.chapter_lbl.setToolTip(t("chapters"))
         self.chapter_lbl.mousePressEvent = lambda e: self._chapters_popup(e.globalPosition().toPoint())
         self.chapter_lbl.hide()
         col.addWidget(self.chapter_lbl)
@@ -300,7 +315,7 @@ class PlayerWindow(QMainWindow):
         self.badges.setSpacing(6)
         lay.addLayout(self.badges)
         # full screen beside the badges too (the window's own «maximize» is not full screen)
-        self.top_full = ctl_button("fa6s.expand", t("fullscreen") + " (F)", 16, self.toggle_fullscreen)
+        self.top_full = ctl_button("fa6s.expand", t("fullscreen"), 16, self.toggle_fullscreen)
         lay.addWidget(self.top_full)
         self.top_close = ctl_button("fa6s.xmark", t("close_file"), 16, self.close_file)
         lay.addWidget(self.top_close)
@@ -316,14 +331,14 @@ class PlayerWindow(QMainWindow):
         v.addWidget(self.seekbar)
         row = QHBoxLayout()
         row.setSpacing(2)
-        self.b_prev = ctl_button("fa6s.backward-step", t("prev") + " (PgUp)", 18, self.play_prev)
-        self.b_back = ctl_button("fa6s.rotate-left", t("back10") + " (←)", 18, lambda: self.seek_rel(-10))
-        self.b_play = ctl_button("fa6s.play", t("play") + " (Space)", 24, self.toggle_pause)
-        self.b_fwd = ctl_button("fa6s.rotate-right", t("fwd10") + " (→)", 18, lambda: self.seek_rel(10))
-        self.b_next = ctl_button("fa6s.forward-step", t("next") + " (PgDn)", 18, self.play_next)
+        self.b_prev = ctl_button("fa6s.backward-step", t("prev"), 18, self.play_prev)
+        self.b_back = ctl_button("fa6s.rotate-left", t("back10"), 18, lambda: self.seek_rel(-10))
+        self.b_play = ctl_button("fa6s.play", t("play"), 24, self.toggle_pause)
+        self.b_fwd = ctl_button("fa6s.rotate-right", t("fwd10"), 18, lambda: self.seek_rel(10))
+        self.b_next = ctl_button("fa6s.forward-step", t("next"), 18, self.play_next)
         for b in (self.b_prev, self.b_back, self.b_play, self.b_fwd, self.b_next):
             row.addWidget(b)
-        self.b_vol = ctl_button("fa6s.volume-high", t("mute") + " (M)", 18, self.toggle_mute)
+        self.b_vol = ctl_button("fa6s.volume-high", t("mute"), 18, self.toggle_mute)
         row.addSpacing(6)
         row.addWidget(self.b_vol)
         self.vol = QSlider(Qt.Horizontal)
@@ -348,20 +363,45 @@ class PlayerWindow(QMainWindow):
         self.b_speed.setText("1×")
         self.b_speed.setPopupMode(self.b_speed.ToolButtonPopupMode.InstantPopup)
         self.b_speed.setMenu(self._lazy_menu(self._fill_speed_menu))
-        self.b_audio = ctl_button("fa6s.headphones", t("audio") + " (A)", 18)
+        self.b_audio = ctl_button("fa6s.headphones", t("audio"), 18)
         self.b_audio.setPopupMode(self.b_audio.ToolButtonPopupMode.InstantPopup)
         self.b_audio.setMenu(self._lazy_menu(self._fill_audio_menu))
-        self.b_subs = ctl_button("fa6s.closed-captioning", t("subs") + " (S)", 18)
+        self.b_subs = ctl_button("fa6s.closed-captioning", t("subs"), 18)
         self.b_subs.setPopupMode(self.b_subs.ToolButtonPopupMode.InstantPopup)
         self.b_subs.setMenu(self._lazy_menu(self._fill_subs_menu))
-        self.b_list = ctl_button("fa6s.list-ul", t("playlist") + " (L)", 18, lambda: self.toggle_playlist())
+        self.b_list = ctl_button("fa6s.list-ul", t("playlist"), 18, lambda: self.toggle_playlist())
         self.b_more = ctl_button("fa6s.sliders", t("more"), 18)
         self.b_more.setPopupMode(self.b_more.ToolButtonPopupMode.InstantPopup)
         self.b_more.setMenu(self._lazy_menu(self._fill_more_menu))
-        self.b_full = ctl_button("fa6s.expand", t("fullscreen") + " (F)", 18, self.toggle_fullscreen)
+        self.b_full = ctl_button("fa6s.expand", t("fullscreen"), 18, self.toggle_fullscreen)
         for b in (self.b_speed, self.b_audio, self.b_subs, self.b_list, self.b_more, self.b_full):
             row.addWidget(b)
         v.addLayout(row)
+        self.refresh_tips()
+
+    def k(self, action: str) -> str:
+        """The key of a command as it is shown to people ("" = it has none)."""
+        return keys.shown(self.cfg, action)
+
+    def _tip(self, text: str, *actions: str) -> str:
+        ks = " / ".join(x for x in (self.k(a) for a in actions) if x)
+        return f"{text} ({ks})" if ks else text
+
+    def _mk(self, action: str) -> str:
+        """The key at the right side of a menu item."""
+        k = self.k(action)
+        return "\t" + k if k else ""
+
+    def refresh_tips(self):
+        for b, text, a in ((self.b_prev, "prev", "chapter_prev"), (self.b_back, "back10", "back10"),
+                           (self.b_fwd, "fwd10", "fwd10"), (self.b_next, "next", "chapter_next"), (self.b_vol, "mute", "mute"),
+                           (self.b_audio, "audio", "audio"), (self.b_subs, "subs", "subs"), (self.b_list, "playlist", "playlist"),
+                           (self.top_full, "fullscreen", "fullscreen"), (self.b_full, "fullscreen", "fullscreen")):
+            b.setToolTip(self._tip(t(text), a))
+        self.chapter_lbl.setToolTip(self._tip(t("chapters"), "chapter_prev", "chapter_next"))
+        self.b_play.setToolTip(self._tip(t("play"), "pause") if self.path else self._tip(t("open_file"), "open"))
+        if self.isFullScreen():
+            self._full_icons()
 
     def _lazy_menu(self, fill) -> QMenu:
         m = QMenu(self)
@@ -429,12 +469,17 @@ class PlayerWindow(QMainWindow):
         """Lift the subtitles above the control bar while it is shown (and drop them back after)."""
         h = max(1, self.stage.height())
         pos = 100 if not controls else max(70, min(100, int(100 - 100 * (self.ctl.height() + 6) / h)))
+        self._sub_base = pos
+        if self._sub2_text and self.cfg.get("sub2_pos") == "bottom" and self._sub2_shown():
+            rows = min(3, self._sub2_text.count("\n") + 1)       # the main ones make room for the second
+            pos = max(40, pos - int(100 * (rows * 46 * float(self.cfg.get("sub2_scale", 0.8)) * 1.25 + 8) / 720))
         if pos != getattr(self, "_sub_pos", None):
             self._sub_pos = pos
             try:
                 self.mpv.sub_pos = pos
             except Exception:
                 pass
+        self._draw_sub2()
 
     def _set_idle_view(self, idle: bool):
         """No file: the player itself — black picture, title and controls (▶ / Ctrl+O / drop opens a file)."""
@@ -454,7 +499,7 @@ class PlayerWindow(QMainWindow):
             self.seekbar.set_state(0, 0)
             self.time_lbl.setText("0:00 / 0:00")
             self.b_play.setIcon(style.icon("fa6s.play", "#ffffff"))
-            self.b_play.setToolTip(t("open_file") + " (Ctrl+O)")
+            self.b_play.setToolTip(self._tip(t("open_file"), "open"))
             self.b_prev.setEnabled(False)
             self.b_next.setEnabled(False)
             self.video.unsetCursor()
@@ -563,6 +608,7 @@ class PlayerWindow(QMainWindow):
         self.skip_btn.hide()
         self.seekbar.intro = None
         self.clear_ab(quiet=True)
+        self._new_track_state()
         self.mpv.pause = False
         if not self.cfg.get("keep_speed", True) and abs(float(self._get("speed", 1.0)) - 1.0) > 1e-6:
             self.mpv.speed = 1.0
@@ -610,6 +656,7 @@ class PlayerWindow(QMainWindow):
         self.path = ""
         self.index = -1
         self.paused = True
+        self._new_track_state()
         self._set_idle_view(True)
         self._smtc_status()
         self.jl_timer.start()
@@ -636,6 +683,7 @@ class PlayerWindow(QMainWindow):
         self._update_badges()
         self._af = None
         self.apply_audio(quiet=True)
+        self._pick_sub2()
         self._smtc_request_frame()
         self._smtc_status()
 
@@ -657,11 +705,12 @@ class PlayerWindow(QMainWindow):
             self.paused = bool(val)
             if not self.path:                  # nothing open: ▶ means "open a file"
                 self.b_play.setIcon(style.icon("fa6s.play", "#ffffff"))
-                self.b_play.setToolTip(t("open_file") + " (Ctrl+O)")
+                self.b_play.setToolTip(self._tip(t("open_file"), "open"))
                 return
             self.b_play.setIcon(style.icon("fa6s.play" if self.paused else "fa6s.pause", "#ffffff"))
-            self.b_play.setToolTip((t("play") if self.paused else t("pause")) + " (Space)")
+            self.b_play.setToolTip(self._tip(t("play") if self.paused else t("pause"), "pause"))
             self._smtc_status()
+            self._draw_sub2()
             if self.paused:
                 self.poke()
                 self.idle.stop()
@@ -683,6 +732,13 @@ class PlayerWindow(QMainWindow):
             self._update_badges()
             if self.path and self.thumbs.hdr != "dovi" and self._hdr_kind(None) == "dovi":
                 self.thumbs.set_file(self.path, "dovi")         # the track list came after video-params
+            self._pick_sub2()
+        elif name == "sid":
+            self._pick_sub2()
+            self._forget_phrases()
+        elif name == "secondary-sub-text":
+            self._sub2_text = str(val or "").strip()
+            self._sub_room(self.ctl.isVisible())
         elif name in ("video-params", "audio-params"):
             self._update_badges()
             if name == "video-params" and val and self.path:
@@ -787,6 +843,9 @@ class PlayerWindow(QMainWindow):
         self.time_lbl.setText(f"{fmt_time(self.position, force_h)} / {right}")
         self._check_intro()
         self._smtc_timeline()
+        if self._ph_stop_at is not None and self.position >= self._ph_stop_at - 0.12:
+            self._ph_stop_at = None
+            self.mpv.pause = True
 
     def _check_intro(self):
         intro = self.intro_for(self.path)
@@ -964,6 +1023,7 @@ class PlayerWindow(QMainWindow):
         self.toast.show_text(t("time_copied", txt), 2200)
 
     def seek_abs(self, sec: float):
+        self._ph_stop_at = None
         if self.path:
             self.mpv.command("seek", max(0.0, sec), "absolute+exact")
 
@@ -1007,6 +1067,9 @@ class PlayerWindow(QMainWindow):
     def _show_preview(self, sec: float, x: int, img):
         idx, name = self._chapter_at(sec)
         chap = (name or t("chapter_n", idx + 1)) if idx >= 0 and len(self._chapters) > 1 else ""
+        near = min(self.seekbar.marks, key=lambda m: abs(m[0] - sec), default=None)
+        if near and self.duration and abs(near[0] - sec) / self.duration * self.seekbar.width() < 7:
+            chap = "★ " + (near[1] or fmt_time(near[0]))
         self.bubble.want_images = self._thumbs_ok()
         self.bubble.set_content(fmt_time(sec, self.duration >= 3600), chap, img, self._frame_size())
         gp = self.seekbar.mapTo(self.stage, QPoint(x, 0))
@@ -1068,7 +1131,7 @@ class PlayerWindow(QMainWindow):
     def change_volume(self, delta: int):
         if not self.path:
             return
-        v = max(0, min(150, int(round(self._get("volume", 80))) + delta))
+        v = max(0, min(int(self.cfg.get("volume_max", 150)), int(round(self._get("volume", 80))) + delta))
         self.mpv.volume = v
         if self._get("mute"):
             self.mpv.mute = False
@@ -1118,7 +1181,7 @@ class PlayerWindow(QMainWindow):
             if b is None or (b is self.b_full and self.mini):
                 continue
             b.setIcon(style.icon("fa6s.compress" if full else "fa6s.expand", "#ffffff"))
-            b.setToolTip((t("fullscreen_exit") + " (F / Esc)") if full else (t("fullscreen") + " (F)"))
+            b.setToolTip(self._tip(t("fullscreen_exit"), "fullscreen") if full else self._tip(t("fullscreen"), "fullscreen"))
 
     def toggle_playlist(self, on: bool | None = None):
         on = not self.plpanel.isVisible() if on is None else on
@@ -1191,7 +1254,12 @@ class PlayerWindow(QMainWindow):
         if not items:
             self.toast.show_text(t("no_audio") if kind == "audio" else t("no_subs"))
             return
-        self.mpv.command("cycle", "aid" if kind == "audio" else "sid")
+        if kind == "audio":
+            self.mpv.command("cycle", "aid")
+        else:
+            ids = [0] + [tr["id"] for tr in items]
+            cur = self._get("sid", 0) or 0
+            self.set_sid(ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else ids[-1])
         QTimer.singleShot(150, lambda: self._announce_track(kind))
 
     def _announce_track(self, kind: str):
@@ -1305,7 +1373,7 @@ class PlayerWindow(QMainWindow):
                   self.b_subs, self.b_list, self.b_more):
             b.setVisible(not mini)
         self.b_full.setIcon(style.icon("fa6s.up-right-and-down-left-from-center" if mini else "fa6s.expand", "#ffffff"))
-        self.b_full.setToolTip(t("mini_back") + " (Esc)" if mini else t("fullscreen") + " (F)")
+        self.b_full.setToolTip(t("mini_back") + " (Esc)" if mini else self._tip(t("fullscreen"), "fullscreen"))
         self.ctl.layout().setContentsMargins(8, 18, 8, 4) if mini else self.ctl.layout().setContentsMargins(16, 30, 16, 10)
 
     # ── opening titles of series ─────────────────────────────
@@ -1498,25 +1566,29 @@ class PlayerWindow(QMainWindow):
             a = m.addAction(t("off"))
             a.setCheckable(True)
             a.setChecked(not any(tr.get("selected") for tr in items))
-            a.triggered.connect(lambda: setattr(self.mpv, "sid", "no"))
+            a.triggered.connect(lambda: self.set_sid(0))
             grp.addAction(a)
         for tr in items:
             a = m.addAction(self._track_label(tr))
             a.setCheckable(True)
             a.setChecked(bool(tr.get("selected")))
-            prop = "aid" if kind == "audio" else "sid"
-            a.triggered.connect(lambda _=False, i=tr["id"], p=prop: setattr(self.mpv, p, i))
+            pick = self.set_sid if kind == "sub" else (lambda i: setattr(self.mpv, "aid", i))
+            a.triggered.connect(lambda _=False, i=tr["id"], pick=pick: pick(i))
             grp.addAction(a)
         if kind == "audio" and not items:
             m.addAction(t("no_audio")).setEnabled(False)
 
     def apply_audio(self, quiet: bool = False):
         """Sound mode + equalizer → mpv's audio filter chain (rebuilt when the channel count changes)."""
+        c = self._draft or self.cfg
         ap = self._get("audio-params", {}) or {}
         ch = int(ap.get("channel-count") or 2)
         layout = str(ap.get("channels") or "")
-        af = audio.build(self.cfg.get("audio_mode", "off"), self.cfg.get("eq", [0] * 10), ch, layout,
-                         audio.upmix_active(self.cfg, ch))
+        at = next((tr for tr in self.tracks if tr.get("type") == "audio" and tr.get("selected")), {})
+        if audio.passthrough(self.cfg, str(at.get("codec") or "")):
+            af = ""                                   # an undecoded stream takes no filters
+        else:
+            af = audio.build(c.get("audio_mode", "off"), c.get("eq", [0] * 10), ch, layout, audio.upmix_active(c, ch), c)
         if af == self._af:
             return
         try:
@@ -1547,7 +1619,7 @@ class PlayerWindow(QMainWindow):
         m.addSeparator()
         eq_on = any(self.cfg.get("eq", [0] * 10))
         m.addAction(style.icon("fa6s.sliders", "#6ea8fe" if eq_on else style.TEXT),
-                    t("equalizer") + ("  ✓" if eq_on else "") + "…\tE", self.equalizer_dialog)
+                    t("equalizer") + ("  ✓" if eq_on else "") + "…" + self._mk("eq"), self.equalizer_dialog)
 
     def equalizer_dialog(self):
         from .dialogs import EqualizerDialog
@@ -1564,14 +1636,15 @@ class PlayerWindow(QMainWindow):
         m.addSeparator()
         self._fill_sound_menu(m.addMenu(style.icon("fa6s.wave-square"), t("sound")))
         d = m.addMenu(style.icon("fa6s.clock"), t("audio_delay", f"{float(self._get('audio-delay', 0)):+.2f}"))
-        for v, txt in ((-0.1, "−0.1 s  (Ctrl+Z)"), (-0.05, "−0.05 s"), (0.05, "+0.05 s"), (0.1, "+0.1 s  (Ctrl+X)")):
+        for v, txt in ((-0.1, "−0.1 s" + self._mk("adelay_down")), (-0.05, "−0.05 s"), (0.05, "+0.05 s"),
+                       (0.1, "+0.1 s" + self._mk("adelay_up"))):
             d.addAction(txt, lambda v=v: self.shift_audio(v))
         d.addAction(t("reset"), lambda: self.shift_audio(None))
         ch = m.addMenu(style.icon("fa6s.circle-nodes"), t("ch_menu"))
         self._radio(ch, [(v, t(k)) for v, k in CHANNEL_KEYS], self.cfg.get("audio_channels", "auto-safe"),
                     self.set_channels)
         up = m.addAction(style.icon("fa6s.expand", style.ACCENT_LIGHT if self.cfg.get("upmix") else style.TEXT),
-                         t("upmix") + "\tU", self.toggle_upmix)
+                         t("upmix") + self._mk("upmix"), self.toggle_upmix)
         up.setCheckable(True)
         up.setChecked(bool(self.cfg.get("upmix")))
         dev = m.addMenu(style.icon("fa6s.volume-high"), t("adevice"))
@@ -1587,8 +1660,12 @@ class PlayerWindow(QMainWindow):
         self._fill_tracks(m, "sub")
         m.addSeparator()
         m.addAction(style.icon("fa6s.file-lines"), t("load_subs"), self._load_subs)
+        self._fill_sub2_menu(m.addMenu(style.icon("fa6s.clone"), t("sub2_menu") + self._mk("subs2")))
+        if self.path:
+            m.addAction(style.icon("fa6s.align-left"), t("ph_menu") + self._mk("phrases"), self.phrases_dialog)
         d = m.addMenu(style.icon("fa6s.clock"), t("sub_delay", f"{float(self._get('sub-delay', 0)):+.1f}"))
-        for v, txt in ((-0.5, "−0.5 s  (Z)"), (-0.1, "−0.1 s"), (0.1, "+0.1 s"), (0.5, "+0.5 s  (X)")):
+        for v, txt in ((-0.5, "−0.5 s" + self._mk("sdelay_down")), (-0.1, "−0.1 s" + self._mk("sdelay_down1")),
+                       (0.1, "+0.1 s" + self._mk("sdelay_up1")), (0.5, "+0.5 s" + self._mk("sdelay_up"))):
             d.addAction(txt, lambda v=v: self.shift_sub(v))
         d.addAction(t("reset"), lambda: self.shift_sub(None))
         sz = m.addMenu(style.icon("fa6s.text-height"), t("sub_size"))
@@ -1601,7 +1678,309 @@ class PlayerWindow(QMainWindow):
                     self.set_codepage)
         m.addSeparator()
         m.addAction(style.icon("fa6s.gear"), t("tab_subs") + " — " + t("settings").lower() + "…",
-                    lambda: self.settings_dialog(3))
+                    lambda: self.settings_dialog("p_look"))
+
+    # ── the second subtitles ──────────────────────────────────
+    def _new_track_state(self):
+        """Another file: no lines, no second subtitles of the old one."""
+        self._sub2_own = None
+        self._sub2_text = ""
+        self._forget_phrases()
+        self._draw_sub2()
+        self.bookmarks_changed()
+
+    def _forget_phrases(self):
+        self._ph_run += 1                       # a reading in progress is not wanted any more
+        self.phrases, self.phrases_error, self._ph_key, self._ph_then, self._ph_stop_at = None, "", None, None, None
+        dlg = getattr(self, "_ph_dlg", None)
+        if dlg is not None and self.path:
+            self.read_phrases()
+        self.phrases_ready.emit()
+
+    def _sub2_wanted(self) -> int:
+        """The track to show as the second one, 0 = none."""
+        if not self.path or not (self.cfg.get("sub2") or self._sub2_own):
+            return 0
+        subs = [tr for tr in self.tracks if tr.get("type") == "sub"]
+        sid = self._get("sid", 0)
+        main = next((tr for tr in subs if tr.get("id") == sid), None)
+        if self._sub2_own is not None:
+            return int(self._sub2_own) if any(tr["id"] == self._sub2_own for tr in subs) and self._sub2_own != sid else 0
+        if main is None:
+            return 0
+        for lang in (x.strip() for x in str(self.cfg.get("sub2_langs", "")).split(",")):
+            name = lang_name(lang).lower() if lang else ""
+            same = [tr for tr in subs if tr is not main and tr.get("lang") and name == lang_name(str(tr["lang"])).lower()]
+            if name and name == lang_name(str(main.get("lang") or "")).lower():
+                continue                                       # the main ones are in this language already
+            if same:
+                return int(min(same, key=lambda tr: bool(tr.get("forced")))["id"])
+        return 0
+
+    def set_sid(self, track: int):
+        """The main subtitles (0 = off). mpv passes over a track that is in use as the second one: free it first."""
+        if track and track == getattr(self, "_sub2_now", 0):
+            self._sub2_now = 0
+            self._sub2_own = None
+            self._set("secondary-sid", "no")
+        self.mpv.sid = track or "no"
+
+    def _pick_sub2(self):
+        want = self._sub2_wanted()
+        if want == getattr(self, "_sub2_now", None):
+            return
+        self._sub2_now = want
+        tr = next((x for x in self.tracks if x.get("type") == "sub" and x.get("id") == want), {})
+        self._sub2_pics = str(tr.get("codec") or "") in PICTURE_SUBS
+        self._set("secondary-sub-visibility", self._sub2_pics)     # text is drawn here, in its own size and colour
+        self._set("secondary-sid", want or "no")
+        if not want:
+            self._sub2_text = ""
+            self._draw_sub2()
+
+    def _sub2_shown(self) -> bool:
+        return bool(getattr(self, "_sub2_now", 0)) and (self.paused or not self.cfg.get("sub2_pause"))
+
+    def _draw_sub2(self):
+        """mpv draws the second subtitles in the look of the main ones; as an overlay they have their own."""
+        text = self._sub2_text if self._sub2_shown() and not getattr(self, "_sub2_pics", False) else ""
+        c = self.cfg
+        data = ""
+        if text:
+            col = str(c.get("sub2_color", "#FFE94D")).lstrip("#")
+            size = 46 * float(c.get("sub2_scale", 0.8))
+            top = c.get("sub2_pos", "top") != "bottom"
+            y = 16 if top else int(720 * getattr(self, "_sub_base", 100) / 100) - 18
+            if top and self.top.isVisible() and self.stage.height():
+                y = max(y, int(720 * 62 / self.stage.height()))        # under the title while it is shown
+            body = text.replace("\\", "\\\u2060").replace("{", "\\{").replace("}", "\\}").replace("\n", "\\N")
+            data = (f"{{\\an{8 if top else 2}\\pos(640,{y})\\fn{c.get('sub_font') or 'sans-serif'}\\fs{size:.0f}"
+                    f"\\b{1 if c.get('sub_bold') else 0}\\bord{self.SUB_BORDERS.get(c.get('sub_border', 'normal'), 2.6)}\\shad1"
+                    f"\\1c&H{col[4:6]}{col[2:4]}{col[0:2]}&\\3c&H000000&}}" + body)
+        if data == getattr(self, "_sub2_drawn", ""):
+            return
+        self._sub2_drawn = data
+        try:
+            self.mpv.command("osd-overlay", 7, "ass-events" if data else "none", data, 1280, 720)
+        except Exception:
+            pass
+
+    def toggle_sub2(self):
+        if not self.path:
+            return
+        if self._sub2_now:
+            self.set_sub2(0)
+            return
+        self._sub2_own = None
+        self.cfg["sub2"] = True
+        config.save(self.cfg)
+        self._pick_sub2()
+        if not self._sub2_now:
+            self.toast.show_text(t("sub2_none", self.cfg.get("sub2_langs", "")), 2400)
+        else:
+            self._sub2_toast()
+
+    def set_sub2(self, track):
+        """None = by language, 0 = off, a number = this track (for this file)."""
+        self._sub2_own = track if track else None
+        self.cfg["sub2"] = track != 0
+        config.save(self.cfg)
+        self._pick_sub2()
+        self._sub2_toast()
+
+    def _sub2_toast(self):
+        tr = next((x for x in self.tracks if x.get("type") == "sub" and x.get("id") == self._sub2_now), None)
+        self.toast.show_text(t("sub2_on", self._track_label(tr)) if tr else t("sub2_off"), 1600)
+
+    def _fill_sub2_menu(self, m: QMenu):
+        sid = self._get("sid", 0)
+        items = [(0, t("off")), (None, t("sub2_auto"))]
+        cur = 0 if not self.cfg.get("sub2") else self._sub2_own
+        self._radio(m, items, cur, self.set_sub2)
+        m.addSeparator()
+        self._radio(m, [(tr["id"], self._track_label(tr)) for tr in self.tracks
+                        if tr.get("type") == "sub" and tr["id"] != sid], cur, self.set_sub2)
+        m.addSeparator()
+        m.addAction(style.icon("fa6s.gear"), t("settings") + "…", lambda: self.settings_dialog("p_second"))
+
+    # ── lines of the subtitles ────────────────────────────────
+    def sub_time(self) -> float:
+        """The place of the film in the time of the subtitles."""
+        pos = self._get("time-pos")
+        return float(pos if pos is not None else self.position) - float(self._get("sub-delay", 0) or 0)
+
+    def read_phrases(self):
+        """The lines of the main subtitle track, in a thread; phrases_ready when they are here."""
+        tr = next((x for x in self.tracks if x.get("type") == "sub" and x.get("selected")
+                   and x.get("id") == self._get("sid", 0)), None)
+        if tr is None:
+            self.phrases, self.phrases_error = None, t("ph_off")
+            self.phrases_ready.emit()
+            return
+        key = (self.path, tr["id"])
+        if key == self._ph_key:
+            return
+        self._ph_key = key
+        self._ph_run += 1
+        run, path = self._ph_run, self.path
+        self.phrases, self.phrases_error = None, ""
+        ext, codec = str(tr.get("external-filename") or ""), str(tr.get("codec") or "")
+        number, cp = int(tr.get("src-id") or 0), str(self.cfg.get("sub_codepage", "auto"))
+        last = [-1]
+
+        def part(x: float):
+            n = int(x * 100)
+            if n != last[0]:
+                last[0] = n
+                self.phrases_part.emit(n)
+
+        def work():
+            lines, err = None, ""
+            try:
+                if codec in PICTURE_SUBS:
+                    raise phrases.NoText(codec)
+                if tr.get("external") and ext.lower().endswith((".srt", ".vtt", ".ass", ".ssa")):
+                    lines = phrases.from_file(ext, cp)
+                elif not tr.get("external") and path.lower().endswith((".mkv", ".mk3d", ".webm", ".mka")):
+                    lines = phrases.from_mkv(path, number, lambda: run != self._ph_run, part)
+                else:
+                    err = t("ph_format")
+            except phrases.NoText:
+                err = t("ph_pictures")
+            except Exception:
+                err = t("ph_format")
+            try:
+                self._phrases_got.emit(run, lines, err)
+            except RuntimeError:                      # the window is gone
+                pass
+        import threading
+        threading.Thread(target=work, daemon=True, name="phrases").start()
+        self.phrases_ready.emit()
+
+    def _phrases_read(self, run: int, lines, err: str):
+        if run != self._ph_run:
+            return
+        self.phrases, self.phrases_error = lines, err
+        self.phrases_ready.emit()
+        then, self._ph_then = self._ph_then, None
+        if then is not None and lines:
+            self._step_in_list(then)
+
+    def go_phrase(self, i: int, stop: bool = False):
+        if not self.phrases or not 0 <= i < len(self.phrases):
+            return
+        ln = self.phrases[i]
+        delay = float(self._get("sub-delay", 0) or 0)
+        self.seek_abs(ln.start + delay - float(self.cfg.get("phrase_lead", 0.2)))
+        if stop and self.cfg.get("phrase_pause"):
+            self._ph_stop_at = ln.end + delay
+        self.toast.show_text(ln.text, 1500)
+
+    def phrase_step(self, d: int):
+        """1 the next line, -1 the one before, 0 the current one again."""
+        if not self.path:
+            return
+        if self.phrases is None and not self.phrases_error:
+            self.read_phrases()
+        if self.phrases:
+            self._step_in_list(d)
+        elif self.phrases_error:                     # pictures or another container: mpv knows the lines it has read
+            if not self._get("sid", 0):
+                self.toast.show_text(t("ph_off"), 1800)
+                return
+            self._ph_stop_at = None
+            self.mpv.command("sub-seek", d)
+        else:
+            self._ph_then = d                         # as soon as they are read
+
+    def _step_in_list(self, d: int):
+        now = self.sub_time()
+        if d < 0:                                     # we land a moment before the line: that is still this line
+            now += float(self.cfg.get("phrase_lead", 0.2))
+        elif d > 0:
+            now += float(self.cfg.get("phrase_lead", 0.2)) + 0.05
+        else:
+            now += float(self.cfg.get("phrase_lead", 0.2))
+        i = phrases.step(self.phrases, now, d)
+        if i < 0:
+            self.toast.show_text(t("ph_no_more"), 1500)
+            return
+        self.go_phrase(i, stop=d == 0)
+        if d == 0 and self.paused:
+            self.mpv.pause = False
+
+    def phrases_dialog(self):
+        if not self.path:
+            return None
+        dlg = getattr(self, "_ph_dlg", None)
+        if dlg is None:
+            from .lists import PhrasesDialog
+            self.read_phrases()
+            dlg = self._ph_dlg = PhrasesDialog(self)
+            dlg.destroyed.connect(lambda: setattr(self, "_ph_dlg", None))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    # ── bookmarks ─────────────────────────────────────────────
+    def add_bookmark(self):
+        if not self.path:
+            return
+        sec, name = float(self._get("time-pos", self.position) or 0), ""
+        if self.cfg.get("bookmark_ask"):
+            from PySide6.QtWidgets import QInputDialog
+            name, ok = QInputDialog.getText(self, t("bm_add"), t("bm_name"))
+            if not ok:
+                return
+        if config.add_bookmark(self.cfg, self.path, sec, name.strip()):
+            self.toast.show_text(t("bm_set", name.strip() or fmt_time(sec)), 1600)
+            self.bookmarks_changed()
+        else:
+            self.toast.show_text(t("bm_there"), 1600)
+
+    def bookmarks_changed(self):
+        marks = config.bookmarks(self.cfg, self.path) if self.path and self.cfg.get("bookmark_marks", True) else []
+        self.seekbar.marks = [(m["t"], m.get("name", "")) for m in marks]
+        self.seekbar.update()
+        config.save(self.cfg)
+        dlg = getattr(self, "_bm_dlg", None)
+        if dlg is not None:
+            dlg.fill()
+
+    def bookmark_step(self, d: int):
+        marks = config.bookmarks(self.cfg, self.path) if self.path else []
+        pos = self.position
+        nxt = [m for m in marks if (m["t"] > pos + 0.5 if d > 0 else m["t"] < pos - 1.5)]
+        if not nxt:
+            self.toast.show_text(t("bm_no_more"), 1500)
+            return
+        m = nxt[0] if d > 0 else nxt[-1]
+        self.seek_abs(m["t"])
+        self.toast.show_text("★ " + (m.get("name") or fmt_time(m["t"])), 1500)
+
+    def bookmarks_dialog(self):
+        if not self.path:
+            return None
+        dlg = getattr(self, "_bm_dlg", None)
+        if dlg is None:
+            from .lists import BookmarksDialog
+            dlg = self._bm_dlg = BookmarksDialog(self)
+            dlg.destroyed.connect(lambda: setattr(self, "_bm_dlg", None))
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+        return dlg
+
+    def _fill_bookmarks_menu(self, m: QMenu):
+        m.addAction(style.icon("fa6s.plus"), t("bm_add") + self._mk("bookmark"), self.add_bookmark)
+        marks = config.bookmarks(self.cfg, self.path)
+        if marks:
+            m.addAction(style.icon("fa6s.list-ul"), t("bm_list") + self._mk("bookmarks"), self.bookmarks_dialog)
+            m.addSeparator()
+        for bm in marks[:25]:
+            m.addAction(fmt_time(bm["t"]) + (f"   {bm['name']}" if bm.get("name") else ""),
+                        lambda s=bm["t"]: self.seek_abs(s))
 
     def _fill_speed_menu(self, m: QMenu):
         cur = float(self._get("speed", 1.0))
@@ -1653,8 +2032,8 @@ class PlayerWindow(QMainWindow):
         return grp
 
     def _fill_video_menu(self, m: QMenu):
-        m.addAction(style.icon("fa6s.circle-half-stroke"), t("picture") + "…\tV", self.picture_dialog)
-        sm = m.addAction(style.icon("fa6s.wand-magic-sparkles"), t("smooth") + "\tH", self.toggle_smooth)
+        m.addAction(style.icon("fa6s.circle-half-stroke"), t("picture") + "…" + self._mk("picture"), self.picture_dialog)
+        sm = m.addAction(style.icon("fa6s.wand-magic-sparkles"), t("smooth") + self._mk("smooth"), self.toggle_smooth)
         sm.setCheckable(True)
         sm.setChecked(bool(self.cfg.get("smooth")))
         db = m.addAction(style.icon("fa6s.droplet"), t("deband"),
@@ -1664,6 +2043,9 @@ class PlayerWindow(QMainWindow):
         q = m.addMenu(style.icon("fa6s.gem"), t("set_quality"))
         self._radio(q, [(k, t("q_menu_" + k)) for k in ("fast", "normal", "high")], self.cfg.get("quality", "normal"),
                     self.set_quality)
+        up = m.addMenu(style.icon("fa6s.up-right-and-down-left-from-center"), t("ka_upscale") + self._mk("upscale"))
+        self._radio(up, [(k, t("up_" + k)) for k in ("off", "light", "strong")], self.cfg.get("upscale", "off"),
+                    self.set_upscale)
         di = m.addMenu(style.icon("fa6s.bars-staggered"), t("deint"))
         self._radio(di, [(k, t("deint_" + k)) for k in ("auto", "yes", "no")], self.cfg.get("deinterlace", "auto"),
                     self.set_deint)
@@ -1681,7 +2063,7 @@ class PlayerWindow(QMainWindow):
                     min((0, 0.1, 0.2, 0.33), key=lambda v: abs(v - zcur)),
                     lambda v: setattr(self.mpv, "video_zoom", v))
         rot = m.addMenu(style.icon("fa6s.rotate"), t("rotate"))
-        self._radio(rot, [(d, f"{d}°" + ("\tCtrl+R" if d == 90 else "")) for d in (0, 90, 180, 270)],
+        self._radio(rot, [(d, f"{d}°" + (self._mk("rotate") if d == 90 else "")) for d in (0, 90, 180, 270)],
                     int(self._get("video-rotate", 0) or 0), self.rotate)
 
     def _fill_repeat_menu(self, m: QMenu):
@@ -1704,33 +2086,34 @@ class PlayerWindow(QMainWindow):
             m.addSeparator()
         if self.path and not self.disc:
             self._fill_intro_menu(m.addMenu(style.icon("fa6s.forward"), t("intro_menu")))
+            self._fill_bookmarks_menu(m.addMenu(style.icon("fa6s.star"), t("bookmarks")))
         a, b = self.seekbar.loop
         ab_txt = t("ab_menu_set_a") if a is None else t("ab_menu_set_b") if b is None else t("ab_menu_clear")
-        m.addAction(style.icon("fa6s.arrows-left-right-to-line"), ab_txt + "\tB", self.ab_step)
+        m.addAction(style.icon("fa6s.arrows-left-right-to-line"), ab_txt + self._mk("ab"), self.ab_step)
         if self.path and not self.disc and os.path.isfile(self.path):
             m.addAction(style.icon("fa6s.scissors"), t("clip_cut"), self.cut_clip)
         rep = self.cfg.get("repeat", "off")
         self._fill_repeat_menu(m.addMenu(style.icon("fa6s.repeat", style.ACCENT_LIGHT if rep != "off" else style.TEXT),
-                                         t("set_repeat") + ("" if rep == "off" else " · " + t("rep_" + rep)) + "\tR"))
+                                         t("set_repeat") + ("" if rep == "off" else " · " + t("rep_" + rep)) + self._mk("repeat")))
         after = m.addMenu(style.icon("fa6s.power-off", style.ACCENT_LIGHT if self.after_action != "nothing" else style.TEXT),
                           t("after") + ("" if self.after_action == "nothing" else " · " + t("after_" + self.after_action)))
         self._fill_after_menu(after)
         m.addSeparator()
         self._fill_video_menu(m.addMenu(style.icon("fa6s.film"), t("video_menu")))
-        mi = m.addAction(style.icon("fa6s.clone"), t("mini") + "\tCtrl+M", self.toggle_mini)
+        mi = m.addAction(style.icon("fa6s.clone"), t("mini") + self._mk("mini"), self.toggle_mini)
         mi.setCheckable(True)
         mi.setChecked(self.mini)
-        a = m.addAction(style.icon("fa6s.thumbtack"), t("on_top") + "\tT", self.toggle_on_top)
+        a = m.addAction(style.icon("fa6s.thumbtack"), t("on_top") + self._mk("on_top"), self.toggle_on_top)
         a.setCheckable(True)
         a.setChecked(bool(self.cfg.get("on_top")))
         m.addSeparator()
-        m.addAction(style.icon("fa6s.camera"), t("screenshot") + "\tCtrl+S", self.screenshot)
-        m.addAction(style.icon("fa6s.table-cells"), t("sheet") + "…\tCtrl+Shift+S", lambda: self.sheet_dialog())
-        m.addAction(style.icon("fa6s.location-crosshairs"), t("goto") + "…\tCtrl+G", lambda: self.goto_dialog())
-        m.addAction(style.icon("fa6s.copy"), t("copy_time") + "\tCtrl+Shift+C", lambda: self.copy_time())
+        m.addAction(style.icon("fa6s.camera"), t("screenshot") + self._mk("screenshot"), self.screenshot)
+        m.addAction(style.icon("fa6s.table-cells"), t("sheet") + "…" + self._mk("sheet"), lambda: self.sheet_dialog())
+        m.addAction(style.icon("fa6s.location-crosshairs"), t("goto") + "…" + self._mk("goto"), lambda: self.goto_dialog())
+        m.addAction(style.icon("fa6s.copy"), t("copy_time") + self._mk("copy_time"), lambda: self.copy_time())
         if self.path and not self.disc and os.path.isfile(self.path):
             m.addAction(style.icon("fa6s.arrow-up-right-from-square"), t("convert_open"), self.open_in_convert)
-        m.addAction(style.icon("fa6s.circle-info"), t("stats") + "\tI", self.toggle_stats)
+        m.addAction(style.icon("fa6s.circle-info"), t("stats") + self._mk("stats"), self.toggle_stats)
         m.addAction(style.icon("fa6s.quote-left"), t("prompt"), self.show_prompt)
         if self.path and os.path.exists(self.path):
             m.addAction(style.icon("fa6s.folder-open"), t("show_in_folder"), lambda: winint.show_in_explorer(self.path))
@@ -1738,16 +2121,20 @@ class PlayerWindow(QMainWindow):
         self._fill_help(m)
 
     def _fill_help(self, m: QMenu):
-        m.addAction(style.icon("fa6s.gear"), t("settings") + "…\tCtrl+,", self.settings_dialog)
-        m.addAction(style.icon("fa6s.keyboard"), t("keys") + "\tF1", self.keys_dialog)
+        m.addAction(style.icon("fa6s.gear"), t("settings") + "…" + self._mk("settings"), lambda: self.settings_dialog())
+        names = config.profile_names(self.cfg)
+        if len(names) > 1:
+            self._radio(m.addMenu(style.icon("fa6s.layer-group"), t("pr_menu") + self._mk("profile_next")),
+                        [(n, n or t("pr_usual")) for n in names], self.cfg.get("profile", ""), self.set_profile)
+        m.addAction(style.icon("fa6s.keyboard"), t("keys") + self._mk("keys"), self.keys_dialog)
         m.addAction(style.icon("fa6s.circle-question"), t("about") + "…", self.about_dialog)
 
     def show_context_menu(self, pos: QPoint):
         m = QMenu(self)
         m.setWindowFlag(Qt.WindowStaysOnTopHint, True)   # иначе в полноэкранном режиме меню уходит за окно (Windows)
-        m.addAction(style.icon("fa6s.file-video"), t("open_file") + "\tCtrl+O", self.open_dialog)
+        m.addAction(style.icon("fa6s.file-video"), t("open_file") + self._mk("open"), self.open_dialog)
         m.addAction(style.icon("fa6s.folder-open"), t("open_folder"), self.open_folder_dialog)
-        m.addAction(style.icon("fa6s.globe"), t("open_url") + "\tCtrl+U", self.open_url_dialog)
+        m.addAction(style.icon("fa6s.globe"), t("open_url") + self._mk("url"), self.open_url_dialog)
         recent = [p for p in self.cfg.get("recent", []) if os.path.exists(p)][:10]
         if recent:
             rm = m.addMenu(style.icon("fa6s.clock-rotate-left"), t("recent_menu"))
@@ -1762,7 +2149,7 @@ class PlayerWindow(QMainWindow):
         if self.path:
             m.addSeparator()
             m.addAction(style.icon("fa6s.pause" if not self.paused else "fa6s.play"),
-                        (t("pause") if not self.paused else t("play")) + "\tSpace", self.toggle_pause)
+                        (t("pause") if not self.paused else t("play")) + self._mk("pause"), self.toggle_pause)
             self._fill_audio_menu(m.addMenu(style.icon("fa6s.headphones"), t("audio")))
             self._fill_subs_menu(m.addMenu(style.icon("fa6s.closed-captioning"), t("subs")))
             self._fill_speed_menu(m.addMenu(style.icon("fa6s.gauge-high"), t("speed")))
@@ -1990,30 +2377,55 @@ class PlayerWindow(QMainWindow):
             self.close()
 
     # ── dialogs ───────────────────────────────────────────────
-    def settings_dialog(self, tab: int = 0):
-        from .dialogs import SettingsDialog
-        was_on_top = bool(self.cfg.get("on_top"))
-        d = SettingsDialog(self.cfg, self, self._get("audio-device-list", []) or [], tab)
-        if d.exec():
-            config.save(self.cfg)
-            self.apply_prefs()
-            self.apply_smooth()
-            if d.reset_all:
-                self.apply_picture()
-                self.apply_audio(quiet=True)
-            if bool(self.cfg.get("on_top")) != was_on_top and not self.mini:
-                self.cfg["on_top"] = was_on_top
-                self.toggle_on_top()
-            self.bubble.want_images = bool(self.cfg.get("thumbs", True))
-            self._af = None
-            self.apply_audio(quiet=True)
-            self._update_badges()
-            self._setup_smtc()
-            self.jl_timer.start()
-            if d.lang_changed:
-                QMessageBox.information(self, APP_TITLE, t("restart_lang"))
-            elif d.renderer_changed:
-                QMessageBox.information(self, APP_TITLE, t("restart_renderer"))
+    def settings_dialog(self, page: str = ""):
+        from .settings import SettingsDialog
+        d = SettingsDialog(self.cfg, self, self._get("audio-device-list", []) or [], page)
+        d.applied.connect(self.settings_applied)
+        d.preview.connect(self._preview_draft)
+        d.exec()
+        if d.lang_changed:
+            QMessageBox.information(self, APP_TITLE, t("restart_lang"))
+        elif d.renderer_changed:
+            QMessageBox.information(self, APP_TITLE, t("restart_renderer"))
+
+    def _preview_draft(self, draft: dict | None):
+        """The sound and the sharpness of the settings being edited (None = back to the ones in use)."""
+        self._draft = draft
+        self.apply_audio(quiet=True)
+        self._set("audio-delay", int((draft or self.cfg).get("audio_delay", 0)) / 1000)
+        self.apply_shaders(draft)
+
+    def settings_applied(self):
+        self._draft = None
+        config.save(self.cfg)
+        self.apply_prefs()
+        self.apply_smooth()
+        self.apply_picture()
+        on_top = bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
+        if bool(self.cfg.get("on_top")) != on_top and not self.mini:
+            self.cfg["on_top"] = on_top
+            self.toggle_on_top()
+        self.bubble.want_images = bool(self.cfg.get("thumbs", True))
+        self._af = None
+        self.apply_audio(quiet=True)
+        self._update_badges()
+        self._setup_smtc()
+        self.jl_timer.start()
+        self.refresh_tips()
+        self.bookmarks_changed()
+        self._pick_sub2()
+        self._sub_room(self.ctl.isVisible())
+
+    def set_profile(self, name: str):
+        if config.switch_profile(self.cfg, name):
+            self.settings_applied()
+            self.toast.show_text(t("pr_name", name or t("pr_usual")), 1800)
+
+    def next_profile(self):
+        names = config.profile_names(self.cfg)
+        if len(names) > 1:
+            cur = self.cfg.get("profile", "")
+            self.set_profile(names[((names.index(cur) if cur in names else 0) + 1) % len(names)])
 
     def about_dialog(self):
         from .dialogs import AboutDialog
@@ -2061,6 +2473,12 @@ class PlayerWindow(QMainWindow):
         self._set("audio-device", c.get("audio_device") or "auto", "auto")
         self._set("audio-channels", c.get("audio_channels", "auto-safe"), "auto-safe")
         self._set("audio-exclusive", bool(c.get("audio_exclusive")))
+        rate = int(c.get("audio_rate", 0) or 0)
+        self._set("audio-samplerate", rate)
+        self._set("audio-format", {"s16": "s16", "s32": "s32", "float": "float"}.get(c.get("audio_bits"), "no"))
+        self._set("audio-spdif", ",".join(x for x, _n in audio.SPDIF if x in (c.get("spdif") or [])))
+        self._set("audio-delay", int(c.get("audio_delay", 0)) / 1000)
+        self.apply_shaders()
         self._set("audio-pitch-correction", bool(c.get("pitch", True)))
         vmax = int(c.get("volume_max", 150))
         self._set("volume-max", vmax)
@@ -2077,6 +2495,40 @@ class PlayerWindow(QMainWindow):
         self._set("sub-ass-override", "force" if c.get("sub_force_style") else "yes")
         self._set("loop-file", "inf" if c.get("repeat") == "file" else "no")
         self.idle.setInterval(int(float(c.get("hide_delay", 2.6)) * 1000))
+
+    # ── sharpness: shaders on the graphics card ──────────────
+    UPSCALERS = {"light": "FSRCNNX_x2_8-0-4-1.glsl", "strong": "FSRCNNX_x2_16-0-4-1.glsl"}
+
+    def shader_files(self, cfg: dict | None = None) -> list[str]:
+        c = cfg or self.cfg
+        out = []
+        name = self.UPSCALERS.get(c.get("upscale"))
+        if name:
+            out.append(os.path.join(config.shaders_dir(), name))
+        amount = max(0, min(100, int(c.get("sharpen", 0))))
+        if amount:
+            try:                                        # the strength is written into a copy of the shader
+                with open(os.path.join(config.shaders_dir(), "sharpen.glsl"), encoding="utf-8") as f:
+                    text = f.read().replace("#define AMOUNT 0.6", f"#define AMOUNT {amount / 100:.2f}")
+                path = os.path.join(config.data_dir(), f"sharpen-{amount // 5 * 5}.glsl")
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(text)
+                out.append(path)
+            except OSError:
+                pass
+        return [p for p in out if os.path.isfile(p)]
+
+    def apply_shaders(self, cfg: dict | None = None):
+        files = self.shader_files(cfg)
+        if files != getattr(self, "_shaders", None):
+            if self._set("glsl-shaders", files):
+                self._shaders = files
+
+    def set_upscale(self, mode: str):
+        self.cfg["upscale"] = mode
+        config.save(self.cfg)
+        self.apply_shaders()
+        self.toast.show_text(t("up_toast", t("up_" + mode)), 1600)
 
     def set_quality(self, q: str):
         self.cfg["quality"] = q
@@ -2143,33 +2595,72 @@ class PlayerWindow(QMainWindow):
 
     def keys_dialog(self):
         from .dialogs import KeysDialog
-        KeysDialog(self).exec()
+        d = KeysDialog(self, self.cfg)
+        d.exec()
+        if d.change:
+            self.settings_dialog("p_keys")
 
-    # ── keyboard ──────────────────────────────────────────────
+    # ── keyboard and mouse ────────────────────────────────────
+    def _commands(self) -> dict:
+        """The commands of keys.ACTIONS."""
+        def cfg(key, default):
+            return int(self.cfg.get(key, default))
+
+        def chapter(d):                              # chapters first; without them — the next / previous file
+            if not self.chapter_step(d):
+                (self.play_next if d > 0 else self.play_prev)()
+
+        def home():
+            self.seek_abs(0)
+            self.toast.show_text(t("from_start"))
+        return {
+            "pause": self.toggle_pause, "seek_fwd": lambda: self.seek_rel(cfg("seek_step", 5)),
+            "seek_back": lambda: self.seek_rel(-cfg("seek_step", 5)), "fwd10": lambda: self.seek_rel(10),
+            "back10": lambda: self.seek_rel(-10), "fwd60": lambda: self.seek_rel(60), "back60": lambda: self.seek_rel(-60),
+            "home": home, "faster": lambda: self.step_speed(True), "slower": lambda: self.step_speed(False),
+            "speed1": lambda: self.set_speed(1.0), "chapter_next": lambda: chapter(1), "chapter_prev": lambda: chapter(-1),
+            "next": self.play_next, "prev": self.play_prev,
+            "chapters": lambda: self._chapters_popup(QCursor.pos()) if self._chapters else None,
+            "repeat": self.cycle_repeat, "ab": self.ab_step, "frame_fwd": lambda: self.frame_step(1),
+            "frame_back": lambda: self.frame_step(-1), "goto": self.goto_dialog, "copy_time": self.copy_time,
+            "bookmark": self.add_bookmark, "bookmarks": self.bookmarks_dialog, "bm_next": lambda: self.bookmark_step(1),
+            "bm_prev": lambda: self.bookmark_step(-1),
+            "fullscreen": self.toggle_fullscreen, "mini": self.toggle_mini, "on_top": self.toggle_on_top,
+            "picture": self.picture_dialog, "smooth": self.toggle_smooth, "rotate": self.rotate,
+            "upscale": lambda: self.set_upscale({"off": "light", "light": "strong"}.get(self.cfg.get("upscale", "off"), "off")),
+            "screenshot": self.screenshot, "sheet": self.sheet_dialog, "stats": self.toggle_stats,
+            "vol_up": lambda: self.change_volume(cfg("vol_step", 5)), "vol_down": lambda: self.change_volume(-cfg("vol_step", 5)),
+            "mute": self.toggle_mute, "audio": lambda: self.cycle("audio"), "eq": self.equalizer_dialog,
+            "dialog": lambda: self.set_audio_mode("off" if self.cfg.get("audio_mode", "off") == "dialog" else "dialog"),
+            "upmix": self.toggle_upmix, "adelay_down": lambda: self.shift_audio(-0.1), "adelay_up": lambda: self.shift_audio(0.1),
+            "subs": lambda: self.cycle("sub"), "subs2": self.toggle_sub2, "phrase_next": lambda: self.phrase_step(1),
+            "phrase_prev": lambda: self.phrase_step(-1), "phrase_repeat": lambda: self.phrase_step(0),
+            "phrases": self.phrases_dialog, "sdelay_down": lambda: self.shift_sub(-0.5), "sdelay_up": lambda: self.shift_sub(0.5),
+            "sdelay_down1": lambda: self.shift_sub(-0.1), "sdelay_up1": lambda: self.shift_sub(0.1),
+            "open": self.open_dialog, "url": self.open_url_dialog, "playlist": self.toggle_playlist, "close": self.close_file,
+            "profile_next": self.next_profile, "settings": self.settings_dialog, "keys": self.keys_dialog,
+        }
+
+    def run_key(self, key: str) -> bool:
+        """A key or a mouse button by its name (keys.key_text); False = nothing is on it."""
+        action = keys.table(self.cfg).get(key)
+        if not action:
+            return False
+        self._commands()[action]()
+        self.poke()
+        return True
+
     def keyPressEvent(self, e):
         k, mod = latin_key(e), e.modifiers()
-        ctrl, shift = bool(mod & Qt.ControlModifier), bool(mod & Qt.ShiftModifier)
-        step = 60 if shift else 10 if ctrl else int(self.cfg.get("seek_step", 5))
-        vstep = int(self.cfg.get("vol_step", 5))
         media = {Qt.Key_MediaPlay: "play", Qt.Key_MediaTogglePlayPause: "play", Qt.Key_MediaPause: "pause",
                  Qt.Key_MediaNext: "next", Qt.Key_MediaPrevious: "prev", Qt.Key_MediaStop: "stop"}.get(k)
         if media:
             self._media_key_at = (media, time.monotonic())
-        if k == Qt.Key_MediaStop:
-            if self.path and not self.paused:
-                self.mpv.pause = True
-        elif k in (Qt.Key_Space, Qt.Key_K, Qt.Key_MediaPlay, Qt.Key_MediaPause, Qt.Key_MediaTogglePlayPause):
-            self.toggle_pause()
-        elif k == Qt.Key_Right:
-            self.seek_rel(step)
-        elif k == Qt.Key_Left:
-            self.seek_rel(-step)
-        elif k == Qt.Key_Up:
-            self.change_volume(vstep)
-        elif k == Qt.Key_Down:
-            self.change_volume(-vstep)
-        elif k in (Qt.Key_F, Qt.Key_Return, Qt.Key_Enter) and not ctrl:
-            self.toggle_fullscreen()
+            if media == "stop":
+                if self.path and not self.paused:
+                    self.mpv.pause = True
+            else:
+                {"play": self.toggle_pause, "pause": self.toggle_pause, "next": self.play_next, "prev": self.play_prev}[media]()
         elif k == Qt.Key_Escape:
             if self.mini:
                 self.toggle_mini()
@@ -2177,86 +2668,13 @@ class PlayerWindow(QMainWindow):
                 self.toggle_fullscreen()
             elif self.plpanel.isVisible():
                 self.toggle_playlist(False)
-        elif k == Qt.Key_M and not ctrl:
-            self.toggle_mute()
-        elif k == Qt.Key_A:
-            self.cycle("audio")
-        elif k == Qt.Key_S and ctrl and e.modifiers() & Qt.ShiftModifier:
-            self.sheet_dialog()
-        elif k == Qt.Key_S and ctrl:
-            self.screenshot()
-        elif k == Qt.Key_S:
-            self.cycle("sub")
-        elif k == Qt.Key_Z and ctrl:
-            self.shift_audio(-0.1)
-        elif k == Qt.Key_X and ctrl:
-            self.shift_audio(0.1)
-        elif k == Qt.Key_Z:
-            self.shift_sub(-0.5 if not shift else -0.1)
-        elif k == Qt.Key_X:
-            self.shift_sub(0.5 if not shift else 0.1)
-        elif k == Qt.Key_M and ctrl:
-            self.toggle_mini()
-        elif k == Qt.Key_B:
-            self.ab_step()
-        elif k == Qt.Key_V:
-            self.picture_dialog()
-        elif k == Qt.Key_H:
-            self.toggle_smooth()
-        elif k == Qt.Key_R and ctrl:
-            self.rotate()
-        elif k == Qt.Key_R:
-            self.cycle_repeat()
-        elif k == Qt.Key_U and ctrl:
-            self.open_url_dialog()
-        elif k == Qt.Key_U:
-            self.toggle_upmix()
-        elif k == Qt.Key_PageDown and not shift and self.chapter_step(1):
-            pass                                   # chapters first; Shift+PgDn / N always go to the next file
-        elif k == Qt.Key_PageUp and not shift and self.chapter_step(-1):
-            pass
-        elif k in (Qt.Key_PageDown, Qt.Key_N, Qt.Key_MediaNext):
-            self.play_next()
-        elif k in (Qt.Key_PageUp, Qt.Key_P, Qt.Key_MediaPrevious):
-            self.play_prev()
-        elif k == Qt.Key_C and self._chapters and not ctrl:
-            self._chapters_popup(QCursor.pos())
-        elif k == Qt.Key_E:
-            self.equalizer_dialog()
-        elif k == Qt.Key_D and not ctrl:
-            self.set_audio_mode("off" if self.cfg.get("audio_mode", "off") == "dialog" else "dialog")
-        elif k == Qt.Key_BracketRight:
-            self.step_speed(True)
-        elif k == Qt.Key_BracketLeft:
-            self.step_speed(False)
-        elif k == Qt.Key_Backspace:
-            self.set_speed(1.0)
-        elif k == Qt.Key_Period and self.path:
-            self.frame_step(1)
-        elif k == Qt.Key_Comma and self.path and not ctrl:
-            self.frame_step(-1)
-        elif k == Qt.Key_G and ctrl:
-            self.goto_dialog()
-        elif k == Qt.Key_C and ctrl and shift:
-            self.copy_time()
-        elif k == Qt.Key_Home:
-            self.seek_abs(0)
-            self.toast.show_text(t("from_start"))
-        elif k == Qt.Key_I:
-            self.toggle_stats()
-        elif k == Qt.Key_L:
-            self.toggle_playlist()
-        elif k == Qt.Key_T:
-            self.toggle_on_top()
-        elif k == Qt.Key_O and ctrl:
-            self.open_dialog()
-        elif k == Qt.Key_W and ctrl:
-            self.close_file()
-        elif k == Qt.Key_Comma and ctrl:
-            self.settings_dialog()
-        elif k == Qt.Key_F1:
-            self.keys_dialog()
-        elif Qt.Key_0 <= k <= Qt.Key_9 and self.duration:
+        elif self.run_key(keys.key_text(k, mod)):
+            return
+        elif k in (Qt.Key_Return, Qt.Key_Enter) and not mod & Qt.ControlModifier:
+            self.toggle_fullscreen()                  # Enter and K: old habits, while nothing else is on them
+        elif k == Qt.Key_K and not mod:
+            self.toggle_pause()
+        elif Qt.Key_0 <= k <= Qt.Key_9 and self.duration and not mod & Qt.ControlModifier:
             self.seek_abs(self.duration * (k - Qt.Key_0) / 10)
         else:
             super().keyPressEvent(e)
@@ -2294,6 +2712,9 @@ class PlayerWindow(QMainWindow):
                 e.ignore()
                 return
             dlg.reject()                                     # ffmpeg stopped, the half-written file removed
+        for d in (getattr(self, "_ph_dlg", None), getattr(self, "_bm_dlg", None)):
+            if d is not None:
+                d.close()
         self._save_position()
         self.cfg["geometry"] = bytes(self.saveGeometry().toBase64()).decode() if not self.isFullScreen() else self.cfg.get("geometry", "")
         config.save(self.cfg)
@@ -2306,11 +2727,15 @@ class PlayerWindow(QMainWindow):
         if self.smtc is not None:
             self.smtc.stop()
             self.smtc = None
+        self._ph_run += 1                                # a reading of the lines stops
+        for sig in (self.bridge.prop, self.bridge.loaded, self.bridge.failed, self._phrases_got):
+            sig.disconnect()                             # what mpv has still sent must not reach a player without mpv
         try:
             self.video.shutdown()
             self.mpv.terminate()
         except Exception:
             pass
+        self.mpv = None                      # a timer still under way gets an exception, not a crash inside libmpv
         installer = getattr(self, "_installer", "")
         if installer:                         # self-update: settings saved, let the installer in
             from . import updater

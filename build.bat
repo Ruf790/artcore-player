@@ -16,6 +16,7 @@ python -m PyInstaller --noconfirm --clean --windowed ^
   --icon assets\icon.ico ^
   --version-file version_info.txt ^
   --add-binary "libmpv\libmpv-2.dll;." ^
+  --add-data "assets\shaders;shaders" ^
   --collect-data qtawesome ^
   --exclude-module PySide6.QtQml ^
   --exclude-module PySide6.QtQuick ^

@@ -8,6 +8,8 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QOpenGLContext
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
+from .keys import mods_text
+
 
 class VideoWidget(QOpenGLWidget):
     frame = Signal()                     # mpv has a new frame (emitted from mpv's thread)
@@ -15,7 +17,7 @@ class VideoWidget(QOpenGLWidget):
     clicked = Signal()
     double_clicked = Signal()
     context_menu = Signal(QPoint)
-    wheel = Signal(int)                  # +1 / -1 steps
+    mouse = Signal(str)                  # the other buttons and the wheel by name: "Back", "Ctrl+WheelUp"
     moved = Signal()
 
     def __init__(self, mpv_module, player, parent=None, renderer: str = "auto"):
@@ -105,6 +107,10 @@ class VideoWidget(QOpenGLWidget):
             self._click.start(QApplication.doubleClickInterval())
         elif e.button() == Qt.RightButton:
             self.context_menu.emit(e.globalPosition().toPoint())
+        else:
+            name = {Qt.MiddleButton: "Middle", Qt.BackButton: "Back", Qt.ForwardButton: "Forward"}.get(e.button())
+            if name:
+                self.mouse.emit(mods_text(e.modifiers()) + name)
 
     def mouseDoubleClickEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -129,6 +135,6 @@ class VideoWidget(QOpenGLWidget):
                 self._click.start(QApplication.doubleClickInterval())
 
     def wheelEvent(self, e):
-        d = e.angleDelta().y()
+        d = e.angleDelta().y() or e.angleDelta().x()          # with Alt held Qt turns the wheel sideways
         if d:
-            self.wheel.emit(1 if d > 0 else -1)
+            self.mouse.emit(mods_text(e.modifiers()) + ("WheelUp" if d > 0 else "WheelDown"))

@@ -1,13 +1,13 @@
-"""Settings, About, keyboard shortcuts, equalizer, picture, update, the sheet of frames."""
+"""About, keyboard shortcuts, equalizer, picture, update, the sheet of frames."""
 from __future__ import annotations
 
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFontComboBox,
-                               QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QProgressBar, QPushButton,
-                               QSlider, QTabWidget, QTextBrowser, QVBoxLayout, QWidget)
+
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QProgressBar, QPushButton, QScrollArea, QSlider, QTextBrowser,
+                               QVBoxLayout, QWidget)
 
 from . import APP_TITLE, REPO, VERSION, audio, config, style, winint
 from .i18n import t
@@ -55,16 +55,6 @@ def _check(text: str, on) -> QCheckBox:
     return cb
 
 
-def _page() -> tuple[QWidget, QFormLayout]:
-    w = QWidget()
-    form = QFormLayout(w)
-    form.setContentsMargins(16, 16, 16, 12)
-    form.setVerticalSpacing(10)
-    form.setHorizontalSpacing(14)
-    form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
-    return w, form
-
-
 QUALITIES = ("fast", "normal", "high")
 DEINT = ("auto", "yes", "no")
 TONEMAP = (("auto", "tm_auto"), ("bt.2446a", "tm_bt2446a"), ("spline", "tm_spline"), ("hable", "tm_hable"),
@@ -73,250 +63,10 @@ CHANNELS = (("auto-safe", "ch_auto"), ("stereo", "ch_stereo"), ("5.1", "ch_51"),
 CODEPAGES = (("auto", None), ("cp1251", "Windows-1251"), ("UTF-8", "UTF-8"), ("KOI8-R", "KOI8-R"),
              ("CP866", "CP866 (DOS)"), ("cp1250", "Windows-1250"), ("cp1252", "Windows-1252"))
 SUB_COLORS = (("#FFFFFF", "col_white"), ("#FFE94D", "col_yellow"), ("#D8D8D8", "col_gray"), ("#8FE3FF", "col_cyan"))
-SUB_BORDERS = {"thin": 1.6, "normal": 2.6, "thick": 3.8}
 
 
 def codepage_name(cp: str) -> str:
     return next((n for c, n in CODEPAGES if c == cp and n), t("cp_auto"))
-
-
-class SettingsDialog(QDialog):
-    """Everything in tabs: playback, video, sound, subtitles, interface, system."""
-    def __init__(self, cfg: dict, parent=None, devices: list | None = None, tab: int = 0):
-        super().__init__(parent)
-        self.cfg = cfg
-        self.lang_changed = False
-        self.renderer_changed = False
-        self.reset_all = False
-        self.setWindowTitle(t("settings") + " — " + APP_TITLE)
-        self.setMinimumWidth(820)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 16)
-        lay.addWidget(_head(t("settings"), "fa6s.gear"))
-        self.tabs = QTabWidget()
-        self.tabs.setDocumentMode(True)
-        lay.addWidget(self.tabs, 1)
-        c = cfg
-
-        # ── playback
-        w, f = _page()
-        self.resume = _check(t("set_resume"), c.get("resume", True))
-        self.autonext = _check(t("set_autonext"), c.get("autoplay_next", True))
-        self.keep_speed = _check(t("set_keep_speed"), c.get("keep_speed", True))
-        self.start_full = _check(t("set_start_full"), c.get("start_fullscreen"))
-        self.pause_min = _check(t("set_pause_min"), c.get("pause_minimized"))
-        for cb in (self.resume, self.autonext, self.keep_speed, self.start_full, self.pause_min):
-            f.addRow(cb)
-        self.repeat = _combo((("off", t("rep_off")), ("file", t("rep_file")), ("list", t("rep_list"))),
-                             c.get("repeat", "off"))
-        f.addRow(t("set_repeat"), self.repeat)
-        self.seek_step = _combo([(v, t("sec_n", v)) for v in (3, 5, 10, 15, 30)], int(c.get("seek_step", 5)))
-        f.addRow(t("set_seek_step"), self.seek_step)
-        self.alang = QLineEdit(c.get("alang", ""))
-        self.alang.setPlaceholderText("rus,eng")
-        f.addRow(t("set_alang"), self.alang)
-        self.tabs.addTab(w, style.icon("fa6s.play"), t("tab_play"))
-
-        # ── video
-        w, f = _page()
-        self.hwdec = _check(t("set_hwdec"), c.get("hwdec", True))
-        f.addRow(self.hwdec)
-        f.addRow(_hint(t("set_hwdec_hint")))
-        self.quality = _combo([(q, t("q_" + q)) for q in QUALITIES], c.get("quality", "normal"))
-        f.addRow(t("set_quality"), self.quality)
-        self.deint = _combo([(d, t("deint_" + d)) for d in DEINT], c.get("deinterlace", "auto"))
-        f.addRow(t("set_deint"), self.deint)
-        self.tonemap = _combo([(v, t(k)) for v, k in TONEMAP], c.get("tone_mapping", "auto"))
-        f.addRow(t("set_tonemap"), self.tonemap)
-        self.renderer = _combo([("auto", t("rend_auto")), ("gpu", t("rend_gpu"))], c.get("renderer", "auto"))
-        f.addRow(t("set_renderer"), self.renderer)
-        f.addRow(_hint(t("set_renderer_hint")))
-        self.deband = _check(t("set_deband"), c.get("deband"))
-        self.smooth = _check(t("smooth") + "  (H)", c.get("smooth"))
-        f.addRow(self.deband)
-        f.addRow(self.smooth)
-        row = QHBoxLayout()
-        self.shots = QLineEdit(c.get("screenshot_dir", ""))
-        self.shots.setPlaceholderText(winint.pictures_dir() + "\\ArtCore Player")
-        b = QPushButton("…"); b.setFixedWidth(42)
-        b.clicked.connect(self._pick)
-        row.addWidget(self.shots); row.addWidget(b)
-        f.addRow(t("set_shots"), row)
-        srow = QHBoxLayout()
-        self.shot_fmt = _combo((("png", "PNG"), ("jpg", "JPEG"), ("webp", "WebP")), c.get("screenshot_format", "png"))
-        srow.addWidget(self.shot_fmt)
-        self.shot_subs = _check(t("set_shot_subs"), c.get("screenshot_subs", True))
-        srow.addSpacing(10)
-        srow.addWidget(self.shot_subs, 1)
-        f.addRow(t("set_shot_fmt"), srow)
-        self.tabs.addTab(w, style.icon("fa6s.film"), t("tab_video"))
-
-        # ── sound
-        w, f = _page()
-        devs = [("auto", t("adevice_auto"))]
-        for d in devices or []:
-            name = str(d.get("name", ""))
-            if name and name != "auto":
-                devs.append((name, str(d.get("description") or name)))
-        cur_dev = c.get("audio_device", "auto")
-        if cur_dev not in [d for d, _ in devs]:
-            devs.append((cur_dev, cur_dev))
-        self.adevice = _combo(devs, cur_dev)
-        self.adevice.setMinimumContentsLength(28)
-        f.addRow(t("set_adevice"), self.adevice)
-        self.channels = _combo([(v, t(k)) for v, k in CHANNELS], c.get("audio_channels", "auto-safe"))
-        f.addRow(t("set_channels"), self.channels)
-        self.exclusive = _check(t("set_exclusive"), c.get("audio_exclusive"))
-        f.addRow(self.exclusive)
-        self.pitch = _check(t("set_pitch"), c.get("pitch", True))
-        f.addRow(self.pitch)
-        self.upmix = _check(t("upmix") + "  (U)", c.get("upmix"))
-        f.addRow(self.upmix)
-        f.addRow(_hint(t("upmix_hint")))
-        self.vol_max = _combo([(v, f"{v} %") for v in (100, 130, 150, 200)], int(c.get("volume_max", 150)))
-        f.addRow(t("set_vol_max"), self.vol_max)
-        self.vol_step = _combo([(v, f"{v} %") for v in (1, 2, 5, 10)], int(c.get("vol_step", 5)))
-        f.addRow(t("set_vol_step"), self.vol_step)
-        self.tabs.addTab(w, style.icon("fa6s.volume-high"), t("tab_audio"))
-
-        # ── subtitles
-        w, f = _page()
-        self.slang = QLineEdit(c.get("slang", ""))
-        self.slang.setPlaceholderText(t("set_slang_ph"))
-        f.addRow(t("set_slang"), self.slang)
-        self.sub_auto = _combo([(v, t("sa_" + v)) for v in ("fuzzy", "exact", "no")], c.get("sub_auto", "fuzzy"))
-        f.addRow(t("set_sub_auto"), self.sub_auto)
-        self.codepage = _combo([(cp, name or t("cp_auto")) for cp, name in CODEPAGES], c.get("sub_codepage", "auto"))
-        f.addRow(t("set_codepage"), self.codepage)
-        self.font = QFontComboBox()
-        self.font.setEditable(False)
-        self.font.insertItem(0, t("sub_font_def"))
-        if c.get("sub_font"):
-            self.font.setCurrentFont(QFont(c["sub_font"]))
-        else:
-            self.font.setCurrentIndex(0)
-        f.addRow(t("set_sub_font"), self.font)
-        self.sub_size = _combo([(v, f"{int(round(v * 100))} %") for v in (0.8, 0.9, 1.0, 1.15, 1.3, 1.5)],
-                               min((0.8, 0.9, 1.0, 1.15, 1.3, 1.5), key=lambda v: abs(v - float(c.get("sub_scale", 1.0)))))
-        f.addRow(t("set_sub_size"), self.sub_size)
-        self.sub_color = _combo([(v, t(k)) for v, k in SUB_COLORS], str(c.get("sub_color", "#FFFFFF")).upper())
-        for i, (v, _k) in enumerate(SUB_COLORS):
-            self.sub_color.setItemIcon(i, style.icon("fa6s.square", v))
-        f.addRow(t("set_sub_color"), self.sub_color)
-        self.sub_border = _combo([(k, t(n)) for k, n in (("thin", "col_none"), ("normal", "col_black"),
-                                                          ("thick", "col_thick"))], c.get("sub_border", "normal"))
-        f.addRow(t("set_sub_border"), self.sub_border)
-        self.sub_bold = _check(t("set_sub_bold"), c.get("sub_bold"))
-        self.sub_force = _check(t("set_sub_force"), c.get("sub_force_style"))
-        f.addRow(self.sub_bold)
-        f.addRow(self.sub_force)
-        self.tabs.addTab(w, style.icon("fa6s.closed-captioning"), t("tab_subs"))
-
-        # ── interface
-        w, f = _page()
-        self.lang = _combo((("ru", "Русский"), ("en", "English")), c.get("language", "ru"))
-        f.addRow(t("set_lang"), self.lang)
-        self.hide_delay = _combo([(v, t("sec_n", f"{v:g}")) for v in (1.5, 2.6, 4.0, 6.0)],
-                                 min((1.5, 2.6, 4.0, 6.0), key=lambda v: abs(v - float(c.get("hide_delay", 2.6)))))
-        f.addRow(t("set_hide_delay"), self.hide_delay)
-        self.single = _check(t("set_single"), c.get("single_window", True))
-        self.thumbs = _check(t("set_thumbs"), c.get("thumbs", True))
-        self.remaining = _check(t("set_remaining"), c.get("remaining_time"))
-        self.on_top = _check(t("on_top") + "  (T)", c.get("on_top"))
-        self.smtc = _check(t("set_smtc"), c.get("smtc", True))
-        self.jumplist = _check(t("set_jumplist"), c.get("jumplist", True))
-        for cb in (self.single, self.thumbs, self.remaining, self.on_top, self.smtc, self.jumplist):
-            f.addRow(cb)
-        self.tabs.addTab(w, style.icon("fa6s.display"), t("tab_ui"))
-
-        # ── system
-        w, f = _page()
-        urow = QHBoxLayout()
-        self.upd = _check(t("set_updates"), c.get("check_updates", True))
-        urow.addWidget(self.upd)
-        urow.addStretch()
-        ub = QPushButton(style.icon("fa6s.rotate"), "  " + t("upd_check_now"))
-        ub.clicked.connect(lambda: parent.check_updates(manual=True) if hasattr(parent, "check_updates") else None)
-        urow.addWidget(ub)
-        f.addRow(urow)
-        drow = QHBoxLayout()
-        dpath = QLineEdit(config.data_dir())
-        dpath.setReadOnly(True)
-        drow.addWidget(dpath, 1)
-        ob = QPushButton(style.icon("fa6s.folder-open"), "  " + t("set_open_data"))
-        ob.clicked.connect(lambda: winint.open_folder(config.data_dir()))
-        drow.addWidget(ob)
-        f.addRow(t("set_data"), drow)
-        brow = QHBoxLayout()
-        self.clear_btn = QPushButton(style.icon("fa6s.eraser"), "  " + t("set_clear_hist"))
-        self.clear_btn.clicked.connect(self._clear)
-        brow.addWidget(self.clear_btn)
-        rb = QPushButton(style.icon("fa6s.arrow-rotate-left"), "  " + t("set_reset_all"))
-        rb.clicked.connect(self._reset)
-        brow.addWidget(rb)
-        brow.addStretch()
-        f.addRow(brow)
-        ab = QPushButton(style.icon("fa6s.circle-info"), "  " + t("about") + "…")
-        ab.clicked.connect(lambda: AboutDialog(parent, self).exec())
-        arow = QHBoxLayout()
-        arow.addWidget(ab)
-        arow.addStretch()
-        f.addRow(arow)
-        f.addRow(_hint(t("about_line", VERSION)))
-        self.tabs.addTab(w, style.icon("fa6s.gear"), t("tab_system"))
-
-        self.tabs.setCurrentIndex(max(0, min(tab, self.tabs.count() - 1)))
-        lay.addWidget(_buttons(self))
-
-    def _pick(self):
-        d = QFileDialog.getExistingDirectory(self, t("set_shots"), self.shots.text())
-        if d:
-            self.shots.setText(d)
-
-    def _clear(self):
-        self.cfg["recent"] = []
-        self.cfg["positions"] = {}
-        config.save(self.cfg)
-        self.clear_btn.setText("  " + t("set_cleared"))
-        self.clear_btn.setEnabled(False)
-
-    def _reset(self):
-        from PySide6.QtWidgets import QMessageBox
-        if QMessageBox.question(self, t("set_reset_all"), t("set_reset_q")) == QMessageBox.Yes:
-            self.lang_changed = False
-            self.reset_all = True
-            config.reset(self.cfg)
-            super().accept()
-
-    def accept(self):
-        c = self.cfg
-        lang = self.lang.currentData()
-        self.lang_changed = lang != c.get("language")
-        self.renderer_changed = self.renderer.currentData() != c.get("renderer", "auto")
-        font = "" if self.font.currentIndex() == 0 else self.font.currentFont().family()
-        c.update(language=lang, resume=self.resume.isChecked(), autoplay_next=self.autonext.isChecked(),
-                 keep_speed=self.keep_speed.isChecked(), start_fullscreen=self.start_full.isChecked(),
-                 pause_minimized=self.pause_min.isChecked(), repeat=self.repeat.currentData(),
-                 seek_step=int(self.seek_step.currentData()), alang=self.alang.text().strip(),
-                 hwdec=self.hwdec.isChecked(), quality=self.quality.currentData(),
-                 deinterlace=self.deint.currentData(), tone_mapping=self.tonemap.currentData(),
-                 renderer=self.renderer.currentData(),
-                 deband=self.deband.isChecked(), smooth=self.smooth.isChecked(),
-                 screenshot_dir=self.shots.text().strip(), screenshot_format=self.shot_fmt.currentData(),
-                 screenshot_subs=self.shot_subs.isChecked(),
-                 audio_device=self.adevice.currentData(), audio_channels=self.channels.currentData(),
-                 audio_exclusive=self.exclusive.isChecked(), pitch=self.pitch.isChecked(),
-                 upmix=self.upmix.isChecked(), smtc=self.smtc.isChecked(), jumplist=self.jumplist.isChecked(),
-                 volume_max=int(self.vol_max.currentData()), vol_step=int(self.vol_step.currentData()),
-                 slang=self.slang.text().strip(), sub_auto=self.sub_auto.currentData(),
-                 sub_codepage=self.codepage.currentData(), sub_font=font,
-                 sub_scale=float(self.sub_size.currentData()), sub_color=self.sub_color.currentData(),
-                 sub_border=self.sub_border.currentData(), sub_bold=self.sub_bold.isChecked(),
-                 sub_force_style=self.sub_force.isChecked(),
-                 hide_delay=float(self.hide_delay.currentData()), single_window=self.single.isChecked(),
-                 thumbs=self.thumbs.isChecked(), remaining_time=self.remaining.isChecked(),
-                 on_top=self.on_top.isChecked(), check_updates=self.upd.isChecked())
-        super().accept()
 
 
 class AboutDialog(QDialog):
@@ -470,19 +220,6 @@ def _windows_name() -> str:
     return f"{platform.system()} {platform.release()} ({platform.machine()})"
 
 
-KEYS = [
-    ("Space / K", "k_pause"), ("F, Enter, " + "double-click", "k_full"), ("Esc", "k_esc"),
-    ("← →", "k_seekstep"), ("Ctrl + ← →", "k_seek10"), ("Shift + ← →", "k_seek60"), ("0 … 9", "k_percent"),
-    ("Home", "k_home"), (". ,", "k_frame"), ("Ctrl + G", "k_goto"), ("Ctrl + Shift + C", "k_copytime"), ("↑ ↓ / wheel", "k_vol"), ("M", "k_mute"),
-    ("A", "k_audio"), ("S", "k_subs"), ("Z / X", "k_subdelay"), ("[ ]  Backspace", "k_speed"),
-    ("PgUp / PgDn", "k_chapters"), ("Shift + PgUp / PgDn, P / N", "k_prevnext"), ("C", "k_chapter_list"),
-    ("E", "k_eq"), ("D", "k_dialog"), ("U", "k_upmix"), ("Ctrl + Z / X", "k_audiodelay"), ("B", "k_ab"), ("V", "k_picture"),
-    ("H", "k_smooth"), ("Ctrl + M", "k_mini"), ("L", "k_playlist"), ("T", "k_ontop"), ("I", "k_stats"),
-    ("R", "k_repeat"), ("Ctrl + R", "k_rotate"), ("Ctrl + S", "k_shot"), ("Ctrl + Shift + S", "k_sheet"), ("Ctrl + O", "k_open"),
-    ("Ctrl + U", "k_url"), ("Ctrl + W", "k_close"), ("Ctrl + ,", "k_settings"),
-]
-
-
 class PromptDialog(QDialog):
     """Показывает вшитый в файл промт (метаданные comment/description) с кнопкой копирования.
     Вшивается генератором (ArtCore / Minimax H3 Workspace); сюда попадает готовым."""
@@ -516,27 +253,61 @@ class PromptDialog(QDialog):
 
 
 class KeysDialog(QDialog):
-    def __init__(self, parent=None):
+    """All commands with the keys they have now (Settings → Keys and mouse changes them)."""
+    def __init__(self, parent=None, cfg: dict | None = None):
         super().__init__(parent)
+        from . import keys
+        cfg = cfg or {}
+        self.change = False
         self.setWindowTitle(t("keys") + " — " + APP_TITLE)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(22, 18, 22, 16)
         lay.addWidget(_head(t("keys"), "fa6s.keyboard"))
+        rows: list = []
+        for group, items in keys.GROUPS:
+            rows.append((None, t(group)))
+            rows += [("  /  ".join(keys.pretty(k) for k in keys.of(cfg, a) if k) or "—", t(text)) for a, text, _k in items]
+            if group == "tab_play":
+                rows += [("0 … 9", t("k_percent")), ("Esc", t("k_esc"))]
+        cols = 3
+        per = -(-len(rows) // cols)
         grid = QGridLayout()
-        grid.setHorizontalSpacing(18)
-        grid.setVerticalSpacing(6)
-        half = (len(KEYS) + 1) // 2
-        for i, (key, desc) in enumerate(KEYS):
-            k = QLabel(key.replace("double-click", t("dbl_click")).replace("wheel", t("wheel")))
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        for i, (key, text) in enumerate(rows):
+            r, c = i % per, i // per * 3
+            d = QLabel(text)
+            if key is None:
+                d.setStyleSheet(f"color: {style.ACCENT_LIGHT}; font-weight: 700; padding-top: 6px;")
+                grid.addWidget(d, r, c, 1, 2)
+                continue
+            k = QLabel(key)
             k.setStyleSheet(f"background: {style.PANEL2}; border: 1px solid {style.BORDER}; border-radius: 6px;"
-                            " padding: 3px 8px; font-weight: 600;")
-            d = QLabel(t(desc))
-            col = 0 if i < half else 2
-            r = i if i < half else i - half
-            grid.addWidget(k, r, col, Qt.AlignLeft)
-            grid.addWidget(d, r, col + 1)
-        lay.addLayout(grid)
-        lay.addWidget(_buttons(self, ok=False))
+                            " padding: 2px 7px; font-weight: 600; font-size: 9pt;")
+            d.setStyleSheet("font-size: 9pt;")
+            grid.addWidget(k, r, c, Qt.AlignLeft)
+            grid.addWidget(d, r, c + 1)
+        for c in range(cols - 1):
+            grid.setColumnMinimumWidth(c * 3 + 2, 14)
+        w = QWidget()
+        w.setLayout(grid)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.NoFrame)
+        area.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        area.setWidget(w)
+        lay.addWidget(area, 1)
+        bb = _buttons(self, ok=False)
+        b = bb.addButton(t("keys_change"), QDialogButtonBox.ActionRole)
+        b.clicked.connect(self._change)
+        lay.addWidget(bb)
+        room = (self.screen()).availableGeometry()
+        hint = w.sizeHint()
+        self.resize(min(hint.width() + 70, room.width() - 40), min(hint.height() + 150, room.height() - 60))
+
+    def _change(self):
+        self.change = True
+        self.accept()
 
 
 class CountdownDialog(QDialog):
@@ -584,17 +355,15 @@ class CountdownDialog(QDialog):
         self._show()
 
 
-class EqualizerDialog(QDialog):
-    """10 bands ±12 dB with presets; every move is heard at once (changed → apply_audio)."""
+class EqualizerPanel(QWidget):
+    """10 bands ±12 dB with presets; every move goes to cfg (changed)."""
     changed = Signal()
 
     def __init__(self, cfg: dict, parent=None):
         super().__init__(parent)
         self.cfg = cfg
-        self.setWindowTitle(t("equalizer") + " — " + APP_TITLE)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 16)
-        lay.addWidget(_head(t("equalizer"), "fa6s.sliders"))
+        lay.setContentsMargins(0, 0, 0, 0)
         top = QHBoxLayout()
         top.addWidget(QLabel(t("eq_preset")))
         self.preset = QComboBox()
@@ -603,6 +372,7 @@ class EqualizerDialog(QDialog):
         self.preset.addItem(t("eqp_custom"), "custom")
         top.addWidget(self.preset, 1)
         reset = QPushButton(t("reset"))
+        reset.setAutoDefault(False)
         reset.clicked.connect(lambda: self._load(audio.PRESETS["flat"], "flat"))
         top.addWidget(reset)
         lay.addLayout(top)
@@ -632,11 +402,14 @@ class EqualizerDialog(QDialog):
         hint.setStyleSheet(f"color: {style.MUTED}; font-size: 9pt;")
         hint.setWordWrap(True)
         lay.addWidget(hint)
-        lay.addWidget(_buttons(self))
         self._loading = False
-        gains = [int(g) for g in cfg.get("eq", [0] * 10)]
-        self._load(gains, next((k for k, v in audio.PRESETS.items() if list(v) == gains), "custom"))
+        self.load(cfg)
         self.preset.currentIndexChanged.connect(self._pick)
+
+    def load(self, cfg: dict):
+        self.cfg = cfg
+        gains = ([int(g) for g in cfg.get("eq", [])] + [0] * 10)[:10]
+        self._load(gains, next((k for k, v in audio.PRESETS.items() if list(v) == gains), "custom"))
 
     def _load(self, gains, preset: str):
         self._loading = True
@@ -668,6 +441,21 @@ class EqualizerDialog(QDialog):
         self.cfg["eq"] = [sl.value() for sl in self.sliders]
         self.cfg["eq_preset"] = preset
         self.changed.emit()
+
+
+class EqualizerDialog(QDialog):
+    changed = Signal()
+
+    def __init__(self, cfg: dict, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("equalizer") + " — " + APP_TITLE)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(22, 18, 22, 16)
+        lay.addWidget(_head(t("equalizer"), "fa6s.sliders"))
+        self.panel = EqualizerPanel(cfg)
+        self.panel.changed.connect(self.changed)
+        lay.addWidget(self.panel)
+        lay.addWidget(_buttons(self))
 
 
 class UpdateDialog(QDialog):

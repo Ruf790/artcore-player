@@ -3,6 +3,14 @@
 Video player for Windows on the **mpv** engine (libmpv) with a modern Qt interface — a companion of
 [ArtCore Client](https://github.com/Ruf790/artcore-torrent-client).
 
+- **Settings** in a tree with a search, profiles (night, cinema, your own), Apply, a file to save and load them
+- **sound**: the level of every group of speakers, stereo → 5.1 with its own centre and surround, bass to the subwoofer,
+  noise removal, sample rate and bit depth, undecoded output to a receiver, a delay for every film
+- **your own keys**: every command can have two — keys, side buttons of the mouse, the wheel
+- **bookmarks** with frames, marks on the seek bar
+- **two subtitle tracks at once**, the second with its own place, size and colour
+- **lines**: to the next / previous line, repeat the line, the list of all lines with a search (.mkv, .srt, .ass, .vtt)
+- **sharpness**: neural upscaling (FSRCNNX) and adaptive sharpening on any graphics card
 - plays everything mpv plays: HEVC / AV1 / VP9, 4K, HDR10 / HLG / Dolby Vision (tone-mapped to SDR), any containers
 - Dolby Vision in its right colours, profile 5 too (WEB-DL «DV» without HDR10 underneath): the picture is drawn by
   mpv's gpu-next renderer (libplacebo); frame previews and the sheet of frames go through FFmpeg's libplacebo filter.
@@ -41,6 +49,7 @@ Video player for Windows on the **mpv** engine (libmpv) with a modern Qt interfa
 Space — pause · F / double-click — fullscreen · ← → step from Settings, 5 s by default (Ctrl 10 s, Shift 1 min) · ↑ ↓ / wheel — volume ·
 A — audio track · S — subtitles · Z / X — subtitle delay · [ ] — speed · PgUp / PgDn — previous / next ·
 L — playlist · I — file info · R — repeat · Ctrl+R — rotate · Ctrl+U — open URL · U — stereo → 5.1 · Ctrl+S — screenshot · Ctrl+Shift+S — sheet of frames · . / , — frame step · Ctrl+G — go to frame · Ctrl+Shift+C — copy the frame's time · F1 — all keys
+Ctrl+B — bookmark, Shift+B — the bookmarks · Shift+S — second subtitles · Alt+← → — lines, Alt+↓ — repeat the line, Ctrl+F — all lines · Shift+V — neural upscaling. All of them can be changed in Settings → Keys and mouse
 
 ## Build
 

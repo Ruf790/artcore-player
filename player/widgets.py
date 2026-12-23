@@ -83,6 +83,7 @@ class SeekBar(QWidget):
         self.chapters: list[float] = []
         self.loop: tuple[float | None, float | None] = (None, None)   # A-B repeat
         self.intro: tuple[float, float] | None = None               # the opening titles of a series
+        self.marks: list[tuple[float, str]] = []                    # bookmarks
         self._hover_x = -1
         self._drag = False
 
@@ -141,6 +142,15 @@ class SeekBar(QWidget):
                 if 0 < c < self.duration:
                     cx = x0 + w * c / self.duration
                     p.drawRect(QRectF(cx - 1, y, 2, th))
+            for sec, _name in self.marks:          # bookmarks: small amber flags over the bar
+                if 0 <= sec <= self.duration:
+                    cx = x0 + w * sec / self.duration
+                    flag = QPainterPath(QPointF(cx - 4, 1))
+                    for dx, dy in ((4, 1), (4, y - 1), (0, y - 4), (-4, y - 1)):
+                        flag.lineTo(cx + dx, dy)
+                    flag.closeSubpath()
+                    p.setBrush(QColor("#ffc53d"))
+                    p.drawPath(flag)
             if active:
                 p.setBrush(QColor("#ffffff"))
                 p.drawEllipse(QPointF(px, self.height() / 2), 7, 7)

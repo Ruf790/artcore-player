@@ -65,6 +65,40 @@ DEFAULTS = {
     "upmix":         False,         # stereo → 5.1 (ffmpeg surround), for 5.1 speaker sets
     "smtc":          True,          # Windows media controls + media keys
     "jumplist":      True,          # recent files in the taskbar Jump List
+    # 2.0.0 — sound
+    "levels":        {"front": 100, "center": 100, "surround": 100, "lfe": 100},   # %
+    "upmix_center":  100,
+    "upmix_surround": 100,
+    "bass":          False,         # the bass of all speakers to the subwoofer too
+    "bass_freq":     80,
+    "bass_cut":      False,         # …and out of the other speakers
+    "audio_rate":    0,             # 0 = as in the file
+    "audio_bits":    "auto",        # auto | s16 | s32 | float
+    "spdif":         [],            # codecs sent to the receiver undecoded
+    "audio_delay":   0,             # ms, for every film
+    "denoise":       "off",         # off | light | strong
+    "clarity":       False,
+    "crossfeed":     False,         # headphones
+    # picture
+    "upscale":       "off",         # off | light | strong (FSRCNNX)
+    "sharpen":       0,             # 0 … 100
+    # the second subtitles
+    "sub2":          False,
+    "sub2_langs":    "eng,en",
+    "sub2_pos":      "top",         # top | bottom (under the main ones)
+    "sub2_scale":    0.8,
+    "sub2_color":    "#FFE94D",
+    "sub2_pause":    False,         # only while paused
+    # phrases, bookmarks
+    "phrase_lead":   0.2,           # seconds before the line
+    "phrase_pause":  False,         # stop at the end of a repeated line
+    "bookmarks":     {},            # path → [{"t": sec, "name": str}]
+    "bookmark_ask":  False,         # ask for the name at once
+    "bookmark_marks": True,         # marks on the seek bar
+    # keys, profiles
+    "keys":          {},            # action → [key, second key], only what differs from the defaults
+    "profile":       "",            # "" = the usual one
+    "profiles":      {},            # name → values of PROFILE_KEYS
     "geometry":      "",
     "last_dir":      "",
     "recent":        [],            # most recent first
@@ -72,12 +106,32 @@ DEFAULTS = {
 }
 MAX_RECENT = 12
 MAX_POSITIONS = 400
+MAX_BOOKMARKED = 300
+# what a profile keeps (not the language, the keys, the window, the history)
+PROFILE_KEYS = ("resume", "autoplay_next", "keep_speed", "start_fullscreen", "pause_minimized", "repeat", "seek_step",
+                "alang", "hwdec", "quality", "deinterlace", "tone_mapping", "deband", "smooth", "picture", "upscale",
+                "sharpen", "audio_mode", "eq", "eq_preset", "audio_device", "audio_channels", "audio_exclusive", "pitch",
+                "upmix", "upmix_center", "upmix_surround", "levels", "bass", "bass_freq", "bass_cut", "audio_rate",
+                "audio_bits", "spdif", "audio_delay", "denoise", "clarity", "crossfeed", "volume_max", "vol_step",
+                "slang", "sub_auto", "sub_codepage", "sub_font", "sub_scale", "sub_color", "sub_border", "sub_bold",
+                "sub_force_style", "sub2", "sub2_langs", "sub2_pos", "sub2_scale", "sub2_color", "sub2_pause",
+                "phrase_lead", "phrase_pause", "hide_delay", "thumbs", "remaining_time")
+# what goes to a settings file on top of that
+FILE_KEYS = PROFILE_KEYS + ("language", "renderer", "screenshot_dir", "screenshot_format", "screenshot_subs",
+                            "single_window", "smtc", "jumplist", "check_updates", "bookmark_ask", "bookmark_marks",
+                            "keys", "profile", "profiles")
 
 
 def app_dir() -> str:
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def shaders_dir() -> str:
+    """assets/shaders; in the build they lie beside the libraries (--add-data)."""
+    base = getattr(sys, "_MEIPASS", "")
+    return os.path.join(base, "shaders") if base else os.path.join(app_dir(), "assets", "shaders")
 
 
 def is_portable() -> bool:
@@ -98,13 +152,22 @@ def _path() -> str:
     return os.path.join(data_dir(), "config.json")
 
 
+def same_kind(v, default) -> bool:
+    """A value of a hand-edited or foreign file fits here."""
+    if isinstance(default, bool):
+        return isinstance(v, bool)
+    if isinstance(default, (int, float)):
+        return isinstance(v, (int, float)) and not isinstance(v, bool)
+    return isinstance(v, type(default))
+
+
 def load() -> dict:
     cfg = copy.deepcopy(DEFAULTS)
     try:
         with open(_path(), encoding="utf-8") as f:
             saved = json.load(f)
         if isinstance(saved, dict):
-            cfg.update({k: v for k, v in saved.items() if k in DEFAULTS})
+            cfg.update({k: v for k, v in saved.items() if k in DEFAULTS and same_kind(v, DEFAULTS[k])})
     except (OSError, ValueError):
         pass
     if cfg.get("language") not in ("ru", "en"):
@@ -113,7 +176,7 @@ def load() -> dict:
 
 
 KEEP_ON_RESET = ("language", "recent", "positions", "intros", "geometry", "last_dir", "mini_geometry",
-                 "last_update_check", "update_notified", "reopen", "volume", "muted")
+                 "last_update_check", "update_notified", "reopen", "volume", "muted", "bookmarks")
 
 
 def reset(cfg: dict) -> None:
@@ -146,3 +209,104 @@ def set_position(cfg: dict, path: str, pos: float | None) -> None:
         pos_map[path] = round(pos, 1)          # newest last: the oldest go first when trimming
         while len(pos_map) > MAX_POSITIONS:
             pos_map.pop(next(iter(pos_map)))
+
+
+# ── profiles ──────────────────────────────────────────────────
+def profile_values(cfg: dict) -> dict:
+    return {k: copy.deepcopy(cfg.get(k, DEFAULTS[k])) for k in PROFILE_KEYS}
+
+
+def _take(cfg: dict, values: dict, keys) -> int:
+    n = 0
+    for k in keys:
+        if k in values and same_kind(values[k], DEFAULTS[k]):
+            cfg[k] = copy.deepcopy(values[k])
+            n += 1
+    return n
+
+
+def switch_profile(cfg: dict, name: str) -> bool:
+    """The settings in use are kept under the current name, then the other ones come. "" = the usual profile."""
+    if name == cfg.get("profile", "") or (name and name not in cfg.get("profiles", {})):
+        return False
+    profiles = cfg.setdefault("profiles", {})
+    profiles[cfg.get("profile", "")] = profile_values(cfg)
+    cfg["profile"] = name
+    _take(cfg, {**profile_values(DEFAULTS), **profiles.get(name, {})}, PROFILE_KEYS)
+    return True
+
+
+def add_profile(cfg: dict, name: str, changes: dict | None = None) -> None:
+    """A copy of the settings in use (with some changed), and it is the current one."""
+    cfg.setdefault("profiles", {})[name] = {**profile_values(cfg), **(changes or {})}
+    switch_profile(cfg, name)
+
+
+def remove_profile(cfg: dict, name: str) -> None:
+    if not name:
+        return
+    if cfg.get("profile") == name:
+        switch_profile(cfg, "")
+    cfg.get("profiles", {}).pop(name, None)
+
+
+def rename_profile(cfg: dict, old: str, new: str) -> None:
+    p = cfg.get("profiles", {})
+    if old and old in p and new and new not in p:
+        p[new] = p.pop(old)
+        if cfg.get("profile") == old:
+            cfg["profile"] = new
+
+
+def profile_names(cfg: dict) -> list[str]:
+    return [""] + sorted((n for n in cfg.get("profiles", {}) if n), key=str.lower)
+
+
+# ── a file with the settings ──────────────────────────────────
+def export_file(cfg: dict, path: str) -> None:
+    data = {"app": "ArtCore Player", "settings": {k: cfg.get(k, DEFAULTS[k]) for k in FILE_KEYS}}
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+
+
+def import_file(cfg: dict, path: str) -> int:
+    """How many settings were taken; ValueError when it is not a file of this program."""
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    values = data.get("settings") if isinstance(data, dict) and data.get("app") == "ArtCore Player" else None
+    if not isinstance(values, dict):
+        raise ValueError("not a settings file of ArtCore Player")
+    if values.get("language") not in ("ru", "en"):
+        values.pop("language", None)
+    profiles = values.get("profiles")
+    if isinstance(profiles, dict):
+        values["profiles"] = {str(n): v for n, v in profiles.items() if isinstance(v, dict)}
+    return _take(cfg, values, FILE_KEYS)
+
+
+# ── bookmarks ─────────────────────────────────────────────────
+def bookmarks(cfg: dict, path: str) -> list[dict]:
+    return (cfg.get("bookmarks") or {}).get(path, [])
+
+
+def add_bookmark(cfg: dict, path: str, sec: float, name: str = "") -> bool:
+    """False when there is one at this place already."""
+    every = cfg.setdefault("bookmarks", {})
+    marks = every.pop(path, [])
+    every[path] = marks                              # the newest film last: the oldest go first
+    if any(abs(m["t"] - sec) < 0.5 for m in marks):
+        return False
+    marks.append({"t": round(sec, 2), "name": name})
+    marks.sort(key=lambda m: m["t"])
+    while len(every) > MAX_BOOKMARKED:
+        every.pop(next(iter(every)))
+    return True
+
+
+def remove_bookmark(cfg: dict, path: str, sec: float) -> None:
+    every = cfg.get("bookmarks") or {}
+    left = [m for m in every.get(path, []) if abs(m["t"] - sec) > 0.005]
+    if left:
+        every[path] = left
+    else:
+        every.pop(path, None)

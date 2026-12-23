@@ -73,6 +73,42 @@ def selftest() -> int:
         af = audio.build("dialog", [0] * 10, 2, "", True)
         win.mpv.af = af                                  # libmpv takes the upmix chain
         lines.append("upmix: " + af)
+        # 2.0.0: every new filter is in this libmpv, the shaders are in the build, Settings opens
+        import time
+        errors: list[str] = []
+        m = mpvmod.MPV(vo="null", ao="null", config=False, loglevel="error",
+                       log_handler=lambda lv, pre, txt: errors.append(f"{pre}: {txt.strip()}"))
+        six = "|".join(f"c{i}=c0" for i in range(6))
+        done = []
+        for ch, layout, c in ((6, "5.1", {"levels": {"center": 130}}), (6, "5.1", {"bass": True}),
+                              (6, "5.1", {"bass": True, "bass_cut": True}), (6, "5.1", {"denoise": "strong", "clarity": True}),
+                              (2, "stereo", {"upmix_center": 60}), (2, "stereo", {"crossfeed": True})):
+            m.af = audio.build("off", [0] * 10, ch, layout, "upmix_center" in c, c)
+            m.play("av://lavfi:sine=d=9," + (f"pan=5.1|{six}" if ch == 6 else "pan=stereo|c0=c0|c1=c0"))
+            end = time.monotonic() + 15
+            while (m.time_pos or 0) < 0.4 and time.monotonic() < end:
+                time.sleep(0.02)
+            got = (m.audio_out_params or {}).get("channel-count")
+            if errors or not m.time_pos or got != (6 if ch == 6 or "upmix_center" in c else 2):
+                raise RuntimeError(f"sound filters {c}: {errors} time {m.time_pos} channels {got}")
+            done.append("+".join(c))
+        m.terminate()
+        lines.append("sound filters played: " + ", ".join(done))
+        win.cfg.update(upscale="strong", sharpen=50)
+        if len(win.shader_files()) != 2:
+            raise RuntimeError("shaders are missing: " + config.shaders_dir())
+        win.apply_shaders()
+        for name in ("secondary-sid", "secondary-sub-visibility", "audio-spdif", "audio-format", "audio-samplerate"):
+            win.mpv[name]
+        win.mpv.command("osd-overlay", 7, "ass-events", "{\\an8}test", 1280, 720)
+        win.mpv.command("osd-overlay", 7, "none", "", 0, 0)
+        from .settings import SettingsDialog
+        d = SettingsDialog(win.cfg, win, win._get("audio-device-list", []) or [])
+        for page in list(d._index):
+            d.go(page)
+            app.processEvents()
+        d.close()
+        lines.append(f"2.0: {len(d._index)} pages, shaders at {config.shaders_dir()}")
         from .widgets import fmt_precise, parse_goto
         if fmt_precise(514.208) != "0:08:34.208" or parse_goto("200", 23.976) != 200 / 23.976 \
                 or parse_goto("8:34.208", 0) != 514.208 or parse_goto("abc", 24) is not None:
