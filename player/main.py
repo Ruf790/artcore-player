@@ -74,10 +74,26 @@ def selftest() -> int:
         win.mpv.af = af                                  # libmpv takes the upmix chain
         lines.append("upmix: " + af)
         # 2.0.0: every new filter is in this libmpv, the shaders are in the build, Settings opens
-        for c in ({"levels": {"center": 130}}, {"bass": True}, {"bass": True, "bass_cut": True},
-                  {"denoise": "strong", "clarity": True}, {"upmix_center": 60}):
-            win.mpv.af = audio.build("off", [0] * 10, 2 if "upmix_center" in c else 6, "", "upmix_center" in c, c)
-        win.mpv.af = ""
+        import time
+        errors: list[str] = []
+        m = mpvmod.MPV(vo="null", ao="null", config=False, loglevel="error",
+                       log_handler=lambda lv, pre, txt: errors.append(f"{pre}: {txt.strip()}"))
+        six = "|".join(f"c{i}=c0" for i in range(6))
+        done = []
+        for ch, layout, c in ((6, "5.1", {"levels": {"center": 130}}), (6, "5.1", {"bass": True}),
+                              (6, "5.1", {"bass": True, "bass_cut": True}), (6, "5.1", {"denoise": "strong", "clarity": True}),
+                              (2, "stereo", {"upmix_center": 60}), (2, "stereo", {"crossfeed": True})):
+            m.af = audio.build("off", [0] * 10, ch, layout, "upmix_center" in c, c)
+            m.play("av://lavfi:sine=d=9," + (f"pan=5.1|{six}" if ch == 6 else "pan=stereo|c0=c0|c1=c0"))
+            end = time.monotonic() + 15
+            while (m.time_pos or 0) < 0.4 and time.monotonic() < end:
+                time.sleep(0.02)
+            out = (m.audio_out_params or {}).get("channel-count")
+            if errors or not m.time_pos or out != (6 if ch == 6 or "upmix_center" in c else 2):
+                raise RuntimeError(f"sound filters {c}: {errors} time {m.time_pos} channels {out}")
+            done.append("+".join(c))
+        m.terminate()
+        lines.append("sound filters played: " + ", ".join(done))
         win.cfg.update(upscale="strong", sharpen=50)
         if len(win.shader_files()) != 2:
             raise RuntimeError("shaders are missing: " + config.shaders_dir())
