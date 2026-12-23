@@ -88,9 +88,9 @@ def selftest() -> int:
             end = time.monotonic() + 15
             while (m.time_pos or 0) < 0.4 and time.monotonic() < end:
                 time.sleep(0.02)
-            out = (m.audio_out_params or {}).get("channel-count")
-            if errors or not m.time_pos or out != (6 if ch == 6 or "upmix_center" in c else 2):
-                raise RuntimeError(f"sound filters {c}: {errors} time {m.time_pos} channels {out}")
+            got = (m.audio_out_params or {}).get("channel-count")
+            if errors or not m.time_pos or got != (6 if ch == 6 or "upmix_center" in c else 2):
+                raise RuntimeError(f"sound filters {c}: {errors} time {m.time_pos} channels {got}")
             done.append("+".join(c))
         m.terminate()
         lines.append("sound filters played: " + ", ".join(done))
