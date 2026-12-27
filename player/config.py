@@ -95,6 +95,9 @@ DEFAULTS = {
     "bookmarks":     {},            # path → [{"t": sec, "name": str}]
     "bookmark_ask":  False,         # ask for the name at once
     "bookmark_marks": True,         # marks on the seek bar
+    # 2.1.0 — the playlist
+    "pl_pinned":     False,         # beside the picture, not over it
+    "pl_open":       False,         # the pinned panel comes back with the player
     # keys, profiles
     "keys":          {},            # action → [key, second key], only what differs from the defaults
     "profile":       "",            # "" = the usual one
@@ -119,7 +122,7 @@ PROFILE_KEYS = ("resume", "autoplay_next", "keep_speed", "start_fullscreen", "pa
 # what goes to a settings file on top of that
 FILE_KEYS = PROFILE_KEYS + ("language", "renderer", "screenshot_dir", "screenshot_format", "screenshot_subs",
                             "single_window", "smtc", "jumplist", "check_updates", "bookmark_ask", "bookmark_marks",
-                            "keys", "profile", "profiles")
+                            "keys", "profile", "profiles", "pl_pinned")
 
 
 def app_dir() -> str:
