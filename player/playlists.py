@@ -248,6 +248,7 @@ class Lengths(QObject):
         self._kept: dict[str, list] = {}
         self._queue: list[str] = []
         self._lock = threading.Lock()
+        self._writing = threading.Lock()     # both threads save: one after the other
         self._wake = threading.Event()
         self._stop = False
         self._changed = False
@@ -300,6 +301,8 @@ class Lengths(QObject):
     def stop(self):
         self._stop = True
         self._wake.set()
+        if self._thread is not None:
+            self._thread.join(1.5)           # not longer: it may wait for a network drive
         self._save()
 
     # ── worker thread ─────────────────────────────────────────
@@ -320,17 +323,18 @@ class Lengths(QObject):
             self._changed = True
 
     def _save(self):
-        with self._lock:
-            if not self._changed:
-                return
-            self._changed = False
-            data = dict(self._kept)
-        try:
-            with open(self.file + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(self.file + ".tmp", self.file)
-        except OSError:
-            pass
+        with self._writing:
+            with self._lock:
+                if not self._changed:
+                    return
+                self._changed = False
+                data = dict(self._kept)
+            try:
+                with open(self.file + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(self.file + ".tmp", self.file)
+            except OSError:
+                pass
 
     def _run(self):
         import locale

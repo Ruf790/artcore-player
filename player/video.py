@@ -88,12 +88,16 @@ class VideoWidget(QOpenGLWidget):
         """Free the render context before mpv itself is terminated (with the GL context current)."""
         if self.ctx is not None:
             self.makeCurrent()
+            # python-mpv frees the old callback before mpv has got the new one: a frame of mpv's thread in between
+            # called freed memory (a rare crash when the player was closed). Held here until the context is gone.
+            held = getattr(self.ctx, "_update_fn_wrapper", None)
             try:
                 self.ctx.update_cb = None
                 self.ctx.free()
             except Exception:
                 pass
             self.ctx = None
+            del held
             self.doneCurrent()
 
     # ── mouse ─────────────────────────────────────────────────
