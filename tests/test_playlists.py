@@ -118,7 +118,8 @@ def test_the_panel(win, qapp, shelf, tmp_path):
     w.toggle_playlist(True)
     assert names(w) == ["e1.mp4", "e2.mp4", "e3.mp4", "e10.mp4"] and w.index == 1
     assert pump(qapp, 20, lambda: p.total.text().endswith(("1:19", "1:20"))), p.total.text()
-    assert all(p.list.item(i).data(Qt.UserRole + 1) in ("0:19", "0:20") for i in range(4))
+    # the rows follow the total a moment later
+    assert pump(qapp, 5, lambda: all(p.list.item(i).data(Qt.UserRole + 1) in ("0:19", "0:20") for i in range(4)))
     assert not p.rows()                                           # nothing chosen: Del does nothing
     key(w, Qt.Key_Delete)
     assert len(w.playlist) == 4
