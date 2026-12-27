@@ -21,6 +21,9 @@ Video player for Windows on the **mpv** engine (libmpv) with a modern Qt interfa
 - frame previews over the seek bar (HDR tone-mapped), chapters: names, list, PgUp / PgDn
 - sound: night mode, volume levelling, clear dialogue, 10-band equalizer with presets
 - the folder is the playlist: next episode starts by itself (Shift+PgUp / PgDn, P / N)
+- your own playlists in tabs: add and remove files, drag them into order, drop them from Explorer, sort (name, date,
+  length, shuffle), search, the length of every file and of the whole list; .m3u8 / .m3u open and save; the panel floats
+  over the picture or is pinned beside it
 - Blu-ray / DVD folders and .iso images, disc titles
 - picture: brightness / contrast / saturation / gamma, smooth motion (interpolation to the monitor's refresh rate)
 - mini player on top of other windows, A-B repeat, audio delay

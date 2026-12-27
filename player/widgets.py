@@ -1,16 +1,12 @@
-"""Overlay pieces: seek bar, control / title panels, toast, play-pause pulse, start page, playlist."""
+"""Overlay pieces: seek bar, control / title panels, toast, play-pause pulse, frame previews."""
 from __future__ import annotations
-
-import os
 
 from PySide6.QtCore import (Property, QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, QTimer,
                             Signal)
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QPushButton, QToolButton,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath
+from PySide6.QtWidgets import QLabel, QToolButton, QVBoxLayout, QWidget
 
 from . import style
-from .i18n import t
 
 
 def fmt_time(sec: float | None, force_hours: bool = False) -> str:
@@ -222,7 +218,7 @@ class Toast(QLabel):
     def show_text(self, text: str, ms: int = 1300):
         par = self.parentWidget()
         self.setWordWrap(True)
-        self.setMaximumWidth(max(160, (par.width() if par else 600) - 48))
+        self.setMaximumWidth(max(160, (getattr(par, "view_w", 0) or par.width() if par else 600) - 48))
         self.setText(text)
         self.adjustSize()
         self.move(24, 24 if not self.parent() else getattr(self.parent(), "toast_top", 24))
@@ -279,55 +275,6 @@ class Pulse(QWidget):
         isz = int(s * 0.42)
         p.drawPixmap(int(r.center().x() - isz / 2 + (3 if self._name.endswith("play") else 0)),
                      int(r.center().y() - isz / 2), style.icon(self._name, "#ffffff").pixmap(isz, isz))
-
-
-class PlaylistPanel(QWidget):
-    """Files of the folder (or the dropped files), on the right over the picture."""
-    play = Signal(int)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAttribute(Qt.WA_StyledBackground)
-        self.setStyleSheet("PlaylistPanel { background: rgba(15,17,21,228); border-left: 1px solid rgba(255,255,255,30); }")
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(10, 14, 10, 10)
-        head = QHBoxLayout()
-        self.title = QLabel(t("playlist"))
-        self.title.setStyleSheet("font-weight: 700; font-size: 11pt; padding-left: 6px;")
-        head.addWidget(self.title, 1)
-        self.close_btn = ctl_button("fa6s.xmark", t("close"), 14)
-        head.addWidget(self.close_btn)
-        lay.addLayout(head)
-        self.list = QListWidget()
-        self.list.setObjectName("playlist")
-        self.list.setFocusPolicy(Qt.NoFocus)
-        self.list.setWordWrap(True)
-        self.list.setIconSize(QSize(24, 24))
-        self.list.itemActivated.connect(lambda it: self.play.emit(self.list.row(it)))
-        self.list.itemDoubleClicked.connect(lambda it: self.play.emit(self.list.row(it)))
-        lay.addWidget(self.list, 1)
-        self.hide()
-
-    def set_items(self, paths: list[str], current: int):
-        self.list.clear()
-        for i, p in enumerate(paths):
-            it = QListWidgetItem(f"{i + 1}.  {os.path.basename(p)}")
-            it.setToolTip(p)
-            if i == current:
-                f = it.font()
-                f.setBold(True)
-                it.setFont(f)
-                it.setForeground(QColor("#6ea8fe"))
-                it.setIcon(style.icon("fa6s.play", "#6ea8fe"))
-            else:
-                ic = style.format_icon(p)
-                if ic is not None:
-                    it.setIcon(ic)
-            self.list.addItem(it)
-        self.title.setText(t("playlist_n", len(paths)))
-        if 0 <= current < self.list.count():
-            self.list.setCurrentRow(current)
-            self.list.scrollToItem(self.list.item(current), QListWidget.PositionAtCenter)
 
 
 class SeekPreview(QWidget):

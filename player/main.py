@@ -109,6 +109,26 @@ def selftest() -> int:
             app.processEvents()
         d.close()
         lines.append(f"2.0: {len(d._index)} pages, shaders at {config.shaders_dir()}")
+        # 2.1.0: the playlist panel, pinned; an .m3u8 there and back (Windows paths)
+        from . import playlists
+        win.cfg["pl_pinned"] = True
+        win.resize(1280, 760)
+        win.toggle_playlist(True)
+        app.processEvents()
+        if not win.plpanel.docked:
+            raise RuntimeError("the playlist does not stand beside the picture")
+        tmp = tempfile.mkdtemp()
+        files = [os.path.join(tmp, "Ёлка 1.mkv"), os.path.join(tmp, "s", "b.mp4"), "https://x.y/z.mp4"]
+        m3u = os.path.join(tmp, "list.m3u8")
+        playlists.write_m3u(m3u, files, lambda _p: 60.0, "Selftest")
+        if playlists.read_m3u(m3u) != files:
+            raise RuntimeError(f"m3u8: {playlists.read_m3u(m3u)}")
+        from PySide6.QtCore import QUrl
+        with open(m3u, "w", encoding="utf-8") as f:
+            f.write(QUrl.fromLocalFile(files[0]).toString(QUrl.FullyEncoded))
+        if playlists.read_m3u(m3u) != files[:1]:
+            raise RuntimeError(f"file:// in m3u8: {playlists.read_m3u(m3u)}")
+        lines.append("2.1: playlists")
         from .widgets import fmt_precise, parse_goto
         if fmt_precise(514.208) != "0:08:34.208" or parse_goto("200", 23.976) != 200 / 23.976 \
                 or parse_goto("8:34.208", 0) != 514.208 or parse_goto("abc", 24) is not None:

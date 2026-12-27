@@ -14,8 +14,10 @@ from . import APP_TITLE, AUDIO_EXT, DISC_EXT, SUB_EXT, VIDEO_EXT, VERSION, confi
 from .dialogs import CHANNELS as CHANNEL_KEYS, CODEPAGES
 from .i18n import lang_name, t
 from .video import VideoWidget
-from . import audio, keys, phrases
-from .widgets import (GradientPanel, Pulse, PlaylistPanel, SeekBar, SeekPreview, Toast, ctl_button,
+from . import audio, keys, phrases, playlists
+from .playlists import LIST_EXT, Lengths, Playlists, PlayList, is_list_file, is_url
+from .plpanel import PlaylistPanel
+from .widgets import (GradientPanel, Pulse, SeekBar, SeekPreview, Toast, ctl_button,
                       fmt_precise, fmt_time, parse_goto)
 
 PICTURE_SUBS = ("hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub")
@@ -105,6 +107,7 @@ class Stage(QWidget):
         self.setAttribute(Qt.WA_StyledBackground)
         self.setStyleSheet("QWidget#stage { background: #000000; }")
         self.toast_top = 24
+        self.view_w = 0                       # the width of the picture: the pinned playlist is beside it
 
     def resizeEvent(self, e):
         self.win.layout_overlays()
@@ -124,7 +127,7 @@ class PlayerWindow(QMainWindow):
         self.setAcceptDrops(True)
         self.resize(1280, 760)
         self.setMinimumSize(560, 340)
-        self.playlist: list[str] = []
+        self.pl = Playlists()                   # the folder of the film and the user's own lists
         self.index = -1
         self.path = ""
         self.duration = 0.0
@@ -195,8 +198,7 @@ class PlayerWindow(QMainWindow):
         self._grip.setStyleSheet("background: transparent;")
         self._grip.hide()
         self.plpanel = PlaylistPanel(self.stage)
-        self.plpanel.play.connect(self.play_index)
-        self.plpanel.close_btn.clicked.connect(lambda: self.toggle_playlist(False))
+        self._pl_wire()
 
         self.idle = QTimer(self)
         self.idle.setSingleShot(True)
@@ -227,6 +229,8 @@ class PlayerWindow(QMainWindow):
         self.jl_timer.start()
         QTimer.singleShot(0, self.apply_smooth)
         self._set_idle_view(True)
+        if cfg.get("pl_pinned") and cfg.get("pl_open"):
+            self.toggle_playlist(True)
         self.layout_overlays()
 
     # ── mpv ───────────────────────────────────────────────────
@@ -411,16 +415,21 @@ class PlayerWindow(QMainWindow):
         return m
 
     def layout_overlays(self):
-        w, h = self.stage.width(), self.stage.height()
+        full, h = self.stage.width(), self.stage.height()
+        pw = min(400, max(300, full // 3))
+        docked = self._pl_docks(pw)
+        w = full - pw if docked else full
+        self.stage.view_w = w
+        if self.plpanel.docked != docked:
+            self.plpanel.set_docked(docked)
         self.video.setGeometry(0, 0, w, h)
         self.top.setGeometry(0, 0, w, 86)
         ch = self.ctl.sizeHint().height()
         self.ctl.setGeometry(0, h - ch, w, ch)
-        pw = min(380, max(260, w // 3))
-        self.plpanel.setGeometry(w - pw, 0, pw, h - (ch if self.ctl.isVisible() else 0))
+        self.plpanel.setGeometry(full - pw, 0, pw, h if docked else h - (ch if self.ctl.isVisible() else 0))
         self.stage.toast_top = 70 if self.top.isVisible() else 24
         self.pulse.move((w - self.pulse.width()) // 2, (h - self.pulse.height()) // 2)
-        self._grip.move(w - 18, h - 18)
+        self._grip.move(full - 18, h - 18)
         self._grip.raise_()
         self.skip_btn.adjustSize()
         self.skip_btn.move(w - self.skip_btn.width() - 24, h - (ch if self.ctl.isVisible() else 0) - self.skip_btn.height() - 18)
@@ -431,6 +440,9 @@ class PlayerWindow(QMainWindow):
     def eventFilter(self, obj, e):
         if e.type() == e.Type.MouseMove and self.isActiveWindow():
             self.poke()
+        elif e.type() == e.Type.MouseButtonPress and self.plpanel.search.hasFocus() and isinstance(obj, QWidget) \
+                and obj is not self.plpanel.search and not self.plpanel.search.isAncestorOf(obj):
+            self.plpanel.search.clearFocus()           # the keys are the player's again
         return False
 
     def poke(self):
@@ -488,7 +500,6 @@ class PlayerWindow(QMainWindow):
         self.top_close.setVisible(not idle)
         if idle:
             self.idle.stop()
-            self.plpanel.hide()
             self.setWindowTitle(APP_TITLE)
             self.title_lbl.setText(APP_TITLE)
             self.chapter_lbl.hide()
@@ -512,6 +523,7 @@ class PlayerWindow(QMainWindow):
         exts = " ".join("*" + e for e in MEDIA_EXT)
         files, _ = QFileDialog.getOpenFileNames(self, t("open_file"), self.cfg.get("last_dir") or "",
                                                 f"{t('media_files')} ({exts});;{t('disc_images')} (*.iso);;"
+                                                f"{t('pl_files')} (*.m3u8 *.m3u);;"
                                                 f"{t('all_files')} (*)")
         if files:
             self.open_paths(files)
@@ -531,8 +543,12 @@ class PlayerWindow(QMainWindow):
                 self.toast.show_text(t("no_media"))
 
     def open_paths(self, paths: list[str]):
-        """One file → its folder becomes the playlist; several → exactly those; subtitles → loaded."""
+        """One file → its folder becomes the playlist; several → exactly those; subtitles → loaded;
+        an .m3u8 → a playlist of its own."""
         paths = [p for p in paths if p]
+        if len(paths) == 1 and is_list_file(paths[0]):
+            self.open_list_file(paths[0])
+            return
         subs = [p for p in paths if p.lower().endswith(SUB_EXT)]
         media = [p for p in paths if not p.lower().endswith(SUB_EXT)]
         if subs and self.path and not media:
@@ -565,7 +581,10 @@ class PlayerWindow(QMainWindow):
         self.cfg["last_dir"] = os.path.dirname(os.path.abspath(media[0])) if os.path.exists(media[0]) else ""
 
     def _start_playlist(self, items: list[str], idx: int):
-        self.playlist = items
+        """The files go to the first tab, «Folder»; the user's own lists are not touched."""
+        self.pl.folder.items[:] = items
+        self.pl.playing = self.pl.folder
+        self.pl.view = 0
         self.play_index(idx)
 
     def _video_ready(self):
@@ -632,11 +651,9 @@ class PlayerWindow(QMainWindow):
             self.mpv.play(f"{kind}://longest")
         else:
             self.mpv.play(self.path)
-        self.plpanel.set_items(self.playlist, self.index)
+        self.pl_refresh()
         self._smtc_track()
         self.jl_timer.start()
-        self.b_prev.setEnabled(idx > 0)
-        self.b_next.setEnabled(idx < len(self.playlist) - 1)
         self.poke()
 
     def play_next(self):
@@ -644,10 +661,11 @@ class PlayerWindow(QMainWindow):
             self.play_index(self.index + 1)
 
     def play_prev(self):
-        if self.position > 5 or self.index <= 0:
+        if self.position > 5 or self.index < (1 if self._pl_row() >= 0 else 0):
             self.seek_abs(0)
         else:
-            self.play_index(self.index - 1)
+            # the file itself was taken out of the list: the one before it is at its place already
+            self.play_index(self.index - 1 if self._pl_row() >= 0 else self.index)
 
     def close_file(self):
         self._save_position()
@@ -658,6 +676,7 @@ class PlayerWindow(QMainWindow):
         self.paused = True
         self._new_track_state()
         self._set_idle_view(True)
+        self.pl_refresh()
         self._smtc_status()
         self.jl_timer.start()
 
@@ -718,6 +737,8 @@ class PlayerWindow(QMainWindow):
                 self.idle.start()
         elif name == "duration":
             self.duration = float(val or 0)
+            if self.path and self.duration and not self.disc and self._get("path") == self.path:
+                self.lengths.put(self.path, self.duration)
         elif name == "volume" and val is not None:
             self.vol.blockSignals(True)
             self.vol.setValue(int(round(val)))
@@ -927,7 +948,10 @@ class PlayerWindow(QMainWindow):
     # ── commands ──────────────────────────────────────────────
     def toggle_pause(self):
         if not self.path:
-            self.open_dialog()
+            if self.plpanel.isVisible() and self.pl.shown.items:
+                self.play_row((self.plpanel.rows() or [0])[0])
+            else:
+                self.open_dialog()
             return
         if self._get("eof-reached") and self.paused:
             self.seek_abs(0)
@@ -1073,7 +1097,7 @@ class PlayerWindow(QMainWindow):
         self.bubble.want_images = self._thumbs_ok()
         self.bubble.set_content(fmt_time(sec, self.duration >= 3600), chap, img, self._frame_size())
         gp = self.seekbar.mapTo(self.stage, QPoint(x, 0))
-        bx = max(6, min(self.stage.width() - self.bubble.width() - 6, gp.x() - self.bubble.width() // 2))
+        bx = max(6, min(self.stage.view_w - self.bubble.width() - 6, gp.x() - self.bubble.width() // 2))
         self.bubble.move(bx, gp.y() - self.bubble.height() - 6)
         self.bubble.show()
         self.bubble.raise_()
@@ -1170,8 +1194,16 @@ class PlayerWindow(QMainWindow):
             self.showMaximized() if self._was_maximized else self.showNormal()
         else:
             self._was_maximized = self.isMaximized()
+            self._pl_hidden_full = self.plpanel.docked           # beside the picture only in the window
+            if self._pl_hidden_full:
+                self.plpanel.hide()
             self.showFullScreen()
+        if not self.isFullScreen() and self._pl_hidden_full:
+            self._pl_hidden_full = False
+            self.plpanel.show()
+            self.pl_refresh()
         self._full_icons()
+        self.layout_overlays()
         self.poke()
 
     def _full_icons(self):
@@ -1185,11 +1217,348 @@ class PlayerWindow(QMainWindow):
 
     def toggle_playlist(self, on: bool | None = None):
         on = not self.plpanel.isVisible() if on is None else on
-        if on and not self.playlist:
+        if on and self.mini:
             return
-        self.plpanel.set_items(self.playlist, self.index)
+        if on and self.path and self.pl.playing in self.pl.lists:
+            self.pl.view = self.pl.lists.index(self.pl.playing)      # the list with the film that is on
         self.plpanel.setVisible(on)
+        if not on:
+            self.plpanel.search.clearFocus()
+        if not self.isFullScreen():
+            self.cfg["pl_open"] = on
         self.layout_overlays()
+        if on:
+            self.lengths.again(self.pl.shown.items)
+        self.pl_refresh()
+
+    # ── 2.1: the playlists ────────────────────────────────────
+    @property
+    def playlist(self) -> list[str]:
+        """The files that are played one after another."""
+        return self.pl.playing.items
+
+    def _pl_wire(self):
+        p = self.plpanel
+        self.lengths = Lengths(self.mpvmod)
+        self._len_new: set[str] = set()                # many answers a second: the panel is updated a few times
+        self._len_timer = QTimer(self)
+        self._len_timer.setSingleShot(True)
+        self._len_timer.setInterval(200)
+        self._len_timer.timeout.connect(self._lengths_show)
+        self.lengths.ready.connect(self._length_ready)
+        p.play.connect(self.play_row)
+        p.close_btn.clicked.connect(lambda: self.toggle_playlist(False))
+        p.pin_btn.clicked.connect(lambda: self.pin_playlist())
+        p.view.connect(self.pl_view)
+        p.new_btn.clicked.connect(lambda: self.pl_new())
+        p.rename.connect(self.pl_rename)
+        p.tab_menu.connect(self._pl_tab_menu)
+        p.file_menu.connect(self._pl_file_menu)
+        # after the drag is over: the rows are made anew
+        p.list.moved.connect(lambda rows, to: QTimer.singleShot(0, lambda: self.pl_move(rows, to)))
+        p.list.dropped.connect(lambda paths, at: QTimer.singleShot(0, lambda: self.pl_add(paths, at)))
+        p.add_btn.setMenu(self._lazy_menu(self._fill_pl_add))
+        p.del_btn.clicked.connect(lambda: self.pl_remove())
+        p.sort_btn.setMenu(self._lazy_menu(self._fill_pl_sort))
+        p.more_btn.setMenu(self._lazy_menu(self._fill_pl_more))
+        p.set_pinned(bool(self.cfg.get("pl_pinned")))
+        self._pl_hidden_full = False                   # the pinned panel left for the full screen
+
+    def _pl_docks(self, pw: int) -> bool:
+        """The panel stands beside the picture: pinned, in the ordinary window, and the controls still fit."""
+        return bool(self.cfg.get("pl_pinned") and self.plpanel.isVisibleTo(self.stage) and not self.isFullScreen()
+                    and not self.mini and self.stage.width() - pw >= max(420, self.ctl.minimumSizeHint().width()))
+
+    def pin_playlist(self):
+        on = not self.cfg.get("pl_pinned")
+        self.cfg["pl_pinned"] = on
+        self.cfg["pl_open"] = self.plpanel.isVisible()
+        config.save(self.cfg)
+        self.plpanel.set_pinned(on)
+        self.layout_overlays()
+        if on and not self.plpanel.docked and not self.isFullScreen():
+            self.toast.show_text(t("pl_narrow"), 3000)
+
+    def _pl_row(self) -> int:
+        """The row of the open film in its list; -1 when it was taken out of it."""
+        items = self.playlist
+        return self.index if self.path and 0 <= self.index < len(items) and items[self.index] == self.path else -1
+
+    def pl_refresh(self, select=(), scroll: bool = True):
+        """The panel and the previous / next buttons after any change."""
+        n, row = len(self.playlist), self._pl_row()
+        self.b_prev.setEnabled(bool(self.path) and (self.index > 0 or (row < 0 and self.index >= 0)))
+        self.b_next.setEnabled(bool(self.path) and self.index < n - 1)
+        if not self.plpanel.isVisibleTo(self.stage):
+            self.lengths.ask([])                       # nobody looks at the list: no files are opened for it
+            return
+        names = [p.name or t("pl_folder") for p in self.pl.lists]
+        playing = self.pl.lists.index(self.pl.playing) if self.path and self.pl.playing in self.pl.lists else -1
+        self.plpanel.set_tabs(names, self.pl.view, playing)
+        shown = self.pl.shown
+        self.plpanel.set_items(shown.items, row if shown is self.pl.playing else -1, self.lengths, select, scroll)
+        self.lengths.ask(shown.items)
+
+    def _length_ready(self, path: str):
+        self._len_new.add(path)
+        if not self._len_timer.isActive():
+            self._len_timer.start()
+
+    def _lengths_show(self):
+        new, self._len_new = self._len_new, set()
+        if self.plpanel.isVisible():
+            self.plpanel.set_lengths(self.lengths, new)
+
+    def play_row(self, row: int):
+        """A file of the shown list: from now on this list is played."""
+        if 0 <= row < len(self.pl.shown.items):
+            self.pl.playing = self.pl.shown
+            self.play_index(row)
+
+    def pl_view(self, i: int):
+        if 0 <= i < len(self.pl.lists):
+            self.pl.view = i
+            self.pl.save()
+            self.plpanel.search.clear()
+            self.lengths.again(self.pl.shown.items)
+            self.pl_refresh()
+
+    def _pl_edit(self, change, select=()):
+        """change(list, index) → index: the shown list is edited, the film that is on keeps its place in it."""
+        p = self.pl.shown
+        if p is self.pl.playing:
+            self.index = change(p, self.index)
+        else:
+            change(p, -1)
+        if not p.auto:
+            self.pl.save()
+        self.pl_refresh(select, scroll=False)
+
+    def _pl_expand(self, paths: list[str]) -> list[str]:
+        """What is added: folders → their files (or those of their subfolders: seasons), .m3u8 → its files."""
+        out: list[str] = []
+        for p in paths:
+            if is_url(p):
+                out.append(p)
+            elif os.path.isdir(p):
+                p = os.path.abspath(p)
+                if disc_of(p):
+                    out.append(p)
+                    continue
+                files = media_in(p)
+                if not files:
+                    try:
+                        subs = sorted((e.path for e in os.scandir(p) if e.is_dir()), key=natural_key)
+                    except OSError:
+                        subs = []
+                    for s in subs:
+                        files += [s] if disc_of(s) else media_in(s)
+                out += files
+            elif is_list_file(p):
+                try:
+                    out += playlists.read_m3u(p)
+                except OSError:
+                    pass
+            elif os.path.isfile(p) and not p.lower().endswith(SUB_EXT + LIST_EXT):
+                out.append(os.path.abspath(p))
+        return out
+
+    def pl_add(self, paths: list[str], at: int | None = None):
+        items = self._pl_expand(paths)
+        if not items:
+            self.toast.show_text(t("pl_none_added"), 2000)
+            return
+        n = len(self.pl.shown.items)
+        first = n if at is None else max(0, min(at, n))
+        self._pl_edit(lambda p, i: playlists.insert(p, items, first, i), range(first, first + len(items)))
+        self.plpanel.list.scrollToItem(self.plpanel.list.item(first))
+        self.toast.show_text(t("pl_added", len(items)), 1500)
+
+    def pl_remove(self):
+        rows = self.plpanel.rows()
+        if rows:
+            left = len(self.pl.shown.items) - len(rows)
+            self._pl_edit(lambda p, i: playlists.remove(p, rows, i), [min(rows[0], left - 1)] if left else ())
+
+    def pl_clear(self):
+        p = self.pl.shown
+        if p.items and QMessageBox.question(self, t("pl_clear"), t("pl_clear_q", p.name or t("pl_folder"))) == QMessageBox.Yes:
+            self._pl_edit(lambda q, i: playlists.remove(q, range(len(q.items)), i))
+
+    def pl_move(self, rows: list[int], to: int):
+        order = playlists.moved(len(self.pl.shown.items), rows, to)
+        if order != sorted(order):
+            self._pl_edit(lambda p, i: playlists.reorder(p, order, i), [order.index(r) for r in rows])
+
+    def pl_sort(self, how: str):
+        order = playlists.sorted_order(self.pl.shown.items, how, self.lengths.get)
+        self._pl_edit(lambda p, i: playlists.reorder(p, order, i))
+
+    def pl_new(self, name: str = "", items: list[str] | None = None, show: bool = True) -> PlayList:
+        p = self.pl.add(self.pl.free_name(name) if name else self.pl.free_name(t("pl_base"), True), items)
+        if show:
+            self.pl.view = len(self.pl.lists) - 1
+            self.plpanel.search.clear()
+        self.pl.save()
+        self.pl_refresh()
+        return p
+
+    def pl_rename(self, i: int):
+        from PySide6.QtWidgets import QInputDialog
+        if not 0 < i < len(self.pl.lists):
+            return
+        p = self.pl.lists[i]
+        name, ok = QInputDialog.getText(self, t("pl_rename").rstrip("…"), t("pl_rename_q"), text=p.name)
+        name = " ".join((name or "").split())[:60]
+        if ok and name:
+            p.name = name
+            self.pl.save()
+            self.pl_refresh(scroll=False)
+
+    def pl_delete(self, i: int):
+        if not 0 < i < len(self.pl.lists):
+            return
+        p = self.pl.lists[i]
+        if p.items and QMessageBox.question(self, t("pl_delete"), t("pl_delete_q", p.name)) != QMessageBox.Yes:
+            return
+        self.pl.delete(p)                              # a film from it plays on, and so do the files after it
+        self.pl.save()
+        self.pl_refresh()
+
+    def open_list_file(self, path: str):
+        """An .m3u8 becomes a tab of its own (the same one when it is opened again) and starts playing."""
+        try:
+            items = playlists.read_m3u(path)
+        except OSError as e:
+            self.toast.show_text(t("pl_open_fail", e.strerror or e), 5000)
+            return
+        if not items:
+            self.toast.show_text(t("pl_none_added"), 3000)
+            return
+        self.cfg["last_dir"] = os.path.dirname(os.path.abspath(path))
+        name = os.path.splitext(os.path.basename(path))[0]
+        for i, p in enumerate(self.pl.lists):
+            if not p.auto and p.name == name and p.items == items:
+                self.pl.view = i
+                break
+        else:
+            self.pl_new(name, items)
+        self.play_row(0)
+
+    def pl_open_dialog(self):
+        f, _ = QFileDialog.getOpenFileName(self, t("pl_open").rstrip("…"), self.cfg.get("last_dir") or "",
+                                           f"{t('pl_files')} (*.m3u8 *.m3u)")
+        if f:
+            self.open_paths([f])
+
+    def pl_save_dialog(self):
+        p = self.pl.shown
+        name = p.name or (os.path.basename(os.path.dirname(p.items[0])) if p.items else "") or t("pl_base")
+        folder = os.path.dirname(p.items[0]) if p.auto and p.items and not is_url(p.items[0]) else self.cfg.get("last_dir") or ""
+        f, _ = QFileDialog.getSaveFileName(self, t("pl_save").rstrip("…"),
+                                           os.path.join(folder, re.sub(r'[\\/:*?"<>|]', "_", name) + ".m3u8"),
+                                           f"{t('pl_files')} (*.m3u8)")
+        if f:
+            self.pl_save_file(f if f.lower().endswith(LIST_EXT) else f + ".m3u8")
+
+    def pl_save_file(self, path: str):
+        try:
+            playlists.write_m3u(path, self.pl.shown.items, self.lengths.get, self.pl.shown.name)
+            self.toast.show_text(t("pl_saved", os.path.basename(path)), 2500)
+        except OSError as e:
+            self.toast.show_text(t("pl_save_fail", e.strerror or e), 5000)
+
+    # ── its menus
+    def _fill_pl_add(self, m: QMenu):
+        def files():
+            exts = " ".join("*" + e for e in MEDIA_EXT + LIST_EXT)
+            got, _ = QFileDialog.getOpenFileNames(self, t("pl_add"), self.cfg.get("last_dir") or "",
+                                                  f"{t('media_files')} ({exts});;{t('all_files')} (*)")
+            if got:
+                self.cfg["last_dir"] = os.path.dirname(got[0])
+                self.pl_add(got)
+
+        def folder():
+            d = QFileDialog.getExistingDirectory(self, t("pl_add"), self.cfg.get("last_dir") or "")
+            if d:
+                self.cfg["last_dir"] = d
+                self.pl_add([d])
+
+        def url():
+            u = self._ask_url()
+            if u:
+                self.pl_add([u])
+        m.addAction(style.icon("fa6s.file-video"), t("pl_add_files"), files)
+        m.addAction(style.icon("fa6s.folder-open"), t("pl_add_folder"), folder)
+        m.addAction(style.icon("fa6s.globe"), t("pl_add_url"), url)
+
+    def _fill_pl_sort(self, m: QMenu):
+        for how, ic in (("name", "fa6s.arrow-down-a-z"), ("date", "fa6s.calendar"), ("length", "fa6s.clock"),
+                        ("reverse", "fa6s.right-left"), ("shuffle", "fa6s.shuffle")):
+            if how == "reverse":
+                m.addSeparator()
+            m.addAction(style.icon(ic), t("pl_s_" + how), lambda how=how: self.pl_sort(how))
+        m.setEnabled(len(self.pl.shown.items) > 1)
+
+    def _fill_pl_more(self, m: QMenu):
+        p = self.pl.shown
+        m.addAction(style.icon("fa6s.folder-open"), t("pl_open"), self.pl_open_dialog)
+        m.addAction(style.icon("fa6s.floppy-disk"), t("pl_save"), self.pl_save_dialog).setEnabled(bool(p.items))
+        m.addSeparator()
+        m.addAction(style.icon("fa6s.eraser"), t("pl_clear"), self.pl_clear).setEnabled(bool(p.items))
+        if not p.auto:
+            i = self.pl.view
+            m.addAction(style.icon("fa6s.pen"), t("pl_rename"), lambda: self.pl_rename(i))
+            m.addAction(style.icon("fa6s.trash"), t("pl_delete"), lambda: self.pl_delete(i))
+
+    def _pl_tab_menu(self, i: int, pos):
+        m = QMenu(self)
+        m.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        m.addAction(style.icon("fa6s.plus"), t("pl_new"), lambda: self.pl_new())
+        if i > 0:
+            m.addSeparator()
+            m.addAction(style.icon("fa6s.pen"), t("pl_rename"), lambda: self.pl_rename(i))
+            m.addAction(style.icon("fa6s.trash"), t("pl_delete"), lambda: self.pl_delete(i))
+        m.exec(pos)
+
+    def _pl_file_menu(self, pos):
+        rows = self.plpanel.rows()
+        m = QMenu(self)
+        m.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        if not rows:
+            self._fill_pl_add(m)
+            m.exec(pos)
+            return
+        items = [self.pl.shown.items[r] for r in rows]
+        n = len(self.pl.shown.items)
+        m.addAction(style.icon("fa6s.play"), t("pl_play"), lambda: self.play_row(rows[0]))
+        m.addSeparator()
+        for key, ic, to, on in (("pl_up", "fa6s.arrow-up", rows[0] - 1, rows[0] > 0),
+                                ("pl_down", "fa6s.arrow-down", rows[-1] + 2, rows[-1] < n - 1),
+                                ("pl_first", "fa6s.angles-up", 0, rows != list(range(len(rows)))),
+                                ("pl_last", "fa6s.angles-down", n, rows != list(range(n - len(rows), n)))):
+            m.addAction(style.icon(ic), t(key), lambda to=to: self.pl_move(rows, to)).setEnabled(on)
+        m.addSeparator()
+        sub = m.addMenu(style.icon("fa6s.list-ul"), t("pl_to"))
+        for p in self.pl.lists[1:]:
+            if p is not self.pl.shown:
+                sub.addAction(p.name.replace("&", "&&"), lambda p=p: self._pl_copy(items, p))
+        sub.addSeparator()
+        sub.addAction(style.icon("fa6s.plus"), t("pl_new"), lambda: self._pl_copy(items, None))
+        if len(items) == 1 and not is_url(items[0]):
+            m.addAction(style.icon("fa6s.folder-open"), t("show_in_folder"), lambda: winint.show_in_explorer(items[0]))
+        m.addSeparator()
+        m.addAction(style.icon("fa6s.minus"), t("pl_remove") + "\tDel", self.pl_remove)
+        m.exec(pos)
+
+    def _pl_copy(self, items: list[str], to: PlayList | None):
+        if to is None:
+            to = self.pl_new(items=items, show=False)
+        else:
+            to.items += items
+            self.pl.save()
+            self.pl_refresh(scroll=False)
+        self.toast.show_text(t("pl_to_done", to.name, len(items)), 2000)
 
     def toggle_on_top(self):
         on = not self.cfg.get("on_top")
@@ -1331,6 +1700,8 @@ class PlayerWindow(QMainWindow):
         if not self.mini:
             self._normal_geo = (self.geometry(), self.isMaximized())
             self.mini = True
+            self._pl_before_mini = self.plpanel.isVisible()
+            self.plpanel.hide()
             self.setWindowFlag(Qt.FramelessWindowHint, True)
             self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
             self.setMinimumSize(240, 135)
@@ -1362,6 +1733,8 @@ class PlayerWindow(QMainWindow):
                 self.setGeometry(geo)
             if maxed:
                 self.showMaximized()
+            if self._pl_before_mini:
+                self.toggle_playlist(True)
         self.show()
         config.save(self.cfg)
         self.layout_overlays()
@@ -2584,13 +2957,16 @@ class PlayerWindow(QMainWindow):
         config.save(self.cfg)
         self._set("sub-scale", v)
 
-    def open_url_dialog(self):
+    def _ask_url(self) -> str:
         from PySide6.QtWidgets import QInputDialog
         clip = QApplication.clipboard().text().strip()
         guess = clip if re.match(r"^(https?|rtmp|rtsp|mms|udp|rtp|srt)://\S+$", clip, re.I) else ""
         url, ok = QInputDialog.getText(self, t("open_url").rstrip("…"), t("open_url_q"), text=guess)
-        url = (url or "").strip()
-        if ok and url:
+        return (url or "").strip() if ok else ""
+
+    def open_url_dialog(self):
+        url = self._ask_url()
+        if url:
             self.open_paths([url])
 
     def keys_dialog(self):
@@ -2670,6 +3046,8 @@ class PlayerWindow(QMainWindow):
                 self.toggle_playlist(False)
         elif self.run_key(keys.key_text(k, mod)):
             return
+        elif k == Qt.Key_Delete and not mod and self.plpanel.isVisible() and self.plpanel.rows():
+            self.pl_remove()
         elif k in (Qt.Key_Return, Qt.Key_Enter) and not mod & Qt.ControlModifier:
             self.toggle_fullscreen()                  # Enter and K: old habits, while nothing else is on them
         elif k == Qt.Key_K and not mod:
@@ -2721,6 +3099,8 @@ class PlayerWindow(QMainWindow):
         QApplication.instance().removeEventFilter(self)
         self.ui_timer.stop()
         self.thumbs.stop()
+        self.lengths.stop()
+        self._len_timer.stop()
         self.jl_timer.stop()
         if self.cfg.get("jumplist", True) and winint.IS_WIN:
             self.update_jumplist()                   # the resume times of the last film
