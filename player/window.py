@@ -417,7 +417,10 @@ class PlayerWindow(QMainWindow):
     def layout_overlays(self):
         full, h = self.stage.width(), self.stage.height()
         pw = min(400, max(300, full // 3))
-        docked = self._pl_docks(pw)
+        beside = min(pw, full - max(420, self.ctl.minimumSizeHint().width()))     # what the controls leave to the panel
+        docked = beside >= 280 and self._pl_docks()
+        if docked:
+            pw = beside
         w = full - pw if docked else full
         self.stage.view_w = w
         if self.plpanel.docked != docked:
@@ -1264,10 +1267,10 @@ class PlayerWindow(QMainWindow):
         p.set_pinned(bool(self.cfg.get("pl_pinned")))
         self._pl_hidden_full = False                   # the pinned panel left for the full screen
 
-    def _pl_docks(self, pw: int) -> bool:
-        """The panel stands beside the picture: pinned, in the ordinary window, and the controls still fit."""
+    def _pl_docks(self) -> bool:
+        """The panel stands beside the picture: pinned, in the ordinary window."""
         return bool(self.cfg.get("pl_pinned") and self.plpanel.isVisibleTo(self.stage) and not self.isFullScreen()
-                    and not self.mini and self.stage.width() - pw >= max(420, self.ctl.minimumSizeHint().width()))
+                    and not self.mini)
 
     def pin_playlist(self):
         on = not self.cfg.get("pl_pinned")

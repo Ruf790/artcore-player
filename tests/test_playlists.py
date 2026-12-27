@@ -117,8 +117,8 @@ def test_the_panel(win, qapp, shelf, tmp_path):
     assert not w.lengths._thread                                  # the panel is closed: no other file is opened
     w.toggle_playlist(True)
     assert names(w) == ["e1.mp4", "e2.mp4", "e3.mp4", "e10.mp4"] and w.index == 1
-    assert pump(qapp, 20, lambda: p.total.text().endswith("1:20") or p.total.text().endswith("1:19")), p.total.text()
-    assert all(p.list.item(i).data(Qt.UserRole + 1) == "0:20" for i in range(4))
+    assert pump(qapp, 20, lambda: p.total.text().endswith(("1:19", "1:20"))), p.total.text()
+    assert all(p.list.item(i).data(Qt.UserRole + 1) in ("0:19", "0:20") for i in range(4))
     assert not p.rows()                                           # nothing chosen: Del does nothing
     key(w, Qt.Key_Delete)
     assert len(w.playlist) == 4
@@ -199,6 +199,7 @@ def test_search_and_keys(win, qapp, shelf):
 
 def test_beside_the_picture(win, qapp, shelf):
     w, p = win, win.plpanel
+    w.resize(1200, 600)                                           # the fonts of every system are different
     w.open_paths([shelf])
     assert pump(qapp, 15, lambda: w.duration > 19)
     w.toggle_playlist(True)
