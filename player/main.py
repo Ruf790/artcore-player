@@ -83,6 +83,13 @@ def selftest() -> int:
         for ch, layout, c in ((6, "5.1", {"levels": {"center": 130}}), (6, "5.1", {"bass": True}),
                               (6, "5.1", {"bass": True, "bass_cut": True}), (6, "5.1", {"denoise": "strong", "clarity": True}),
                               (2, "stereo", {"upmix_center": 60}), (2, "stereo", {"crossfeed": True})):
+            # 2.1.1: the sound before is over first, or its time and channels are taken for those of this one
+            m.command("stop")
+            end = time.monotonic() + 15
+            while not m.core_idle or m.time_pos is not None:
+                if time.monotonic() > end:
+                    raise RuntimeError(f"sound filters {c}: the sound before does not stop")
+                time.sleep(0.02)
             m.af = audio.build("off", [0] * 10, ch, layout, "upmix_center" in c, c)
             m.play("av://lavfi:sine=d=9," + (f"pan=5.1|{six}" if ch == 6 else "pan=stereo|c0=c0|c1=c0"))
             end = time.monotonic() + 15
