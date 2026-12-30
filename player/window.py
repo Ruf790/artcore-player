@@ -170,6 +170,9 @@ class PlayerWindow(QMainWindow):
         self.video.mouse.connect(self.run_key)
         self.video.moved.connect(self.poke)
         self.video.ready.connect(self._video_ready)
+        self.video.restarting.connect(self._picture_lost)
+        self.video.no_picture.connect(lambda: self.toast.show_text(t("no_picture"), 8000))
+        self._back: dict | None = None          # 2.1.1: what played when the picture had to be made anew
         self._pending_index: int | None = None
 
 
@@ -596,6 +599,43 @@ class PlayerWindow(QMainWindow):
         if self._pending_index is not None:
             idx, self._pending_index = self._pending_index, None
             self.play_index(idx)
+        elif self._back:
+            QTimer.singleShot(0, self._picture_back)
+
+    # ── 2.1.1: a new OpenGL context ───────────────────────────
+    def _picture_lost(self):
+        """mpv drops the video with its render context: a film with sound plays on without a picture, one without
+        sound is closed. Remember the place and the tracks."""
+        if not self.path or self._back:
+            return
+        url = self._get("path")
+        if url:
+            self._back = {"film": self.path, "url": url, "pos": self._get("time-pos"), "pause": self.paused,
+                          "tracks": {k: self._get(k) for k in ("vid", "aid", "sid", "secondary-sid")}}
+
+    def _picture_back(self):
+        b = self._back
+        if not b or self.path != b["film"]:
+            self._back = None
+            return
+        if b["tracks"]["vid"]:
+            self._set("vid", b["tracks"]["vid"])
+        QTimer.singleShot(300, lambda: self._picture_check(b))
+
+    def _picture_check(self, b: dict):
+        if self._back is not b:
+            return
+        if self.path != b["film"] or self._get("path"):       # another film, or this one is still open: done
+            self._back = None
+            return
+        self.mpv.play(b["url"])                                # closed: open it again, _on_loaded does the rest
+
+    def _picture_reopened(self, b: dict):
+        for k, v in b["tracks"].items():
+            self._set(k, v if v else "no")
+        if b["pos"]:
+            self.mpv.command("seek", b["pos"], "absolute+exact")
+        self.mpv.pause = b["pause"]
 
     def _quiet_log(self):
         try:
@@ -613,6 +653,7 @@ class PlayerWindow(QMainWindow):
             self.video.update()
             return
         self._save_position()
+        self._back = None
         from_idle = not self.path
         self.index = idx
         self.path = self.playlist[idx]
@@ -698,7 +739,10 @@ class PlayerWindow(QMainWindow):
     def _on_loaded(self):
         self.duration = float(self._get("duration", 0) or 0)
         pos = self.cfg.get("positions", {}).get(self.path)
-        if self.cfg.get("resume", True) and pos and self.duration and pos < self.duration - 10:
+        back, self._back = self._back, None
+        if back and back["film"] == self.path:
+            self._picture_reopened(back)
+        elif self.cfg.get("resume", True) and pos and self.duration and pos < self.duration - 10:
             self.mpv.command("seek", pos, "absolute")
             self._resume_note = fmt_time(pos)
             self.toast.show_text(t("resumed", fmt_time(pos)), 3500)
@@ -710,7 +754,7 @@ class PlayerWindow(QMainWindow):
         self._smtc_status()
 
     def _on_failed(self, code: int):
-        if not self.path:
+        if not self.path or self._back:                # 2.1.1: closed with the old picture, it comes back
             return
         name = os.path.basename(os.path.normpath(self.path))
         if self.disc and self.disc_title is not None:

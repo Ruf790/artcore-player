@@ -140,6 +140,8 @@ STRINGS = {
     "disc_fail":      ("Не удалось открыть диск «{0}». Зашифрованные Blu-ray (AACS) не воспроизводятся.",
                        "Could not open the disc “{0}”. Encrypted Blu-rays (AACS) can't be played."),
     "open_fail":      ("Не удалось открыть «{0}»", "Could not open “{0}”"),
+    "no_picture":     ("Картинка не запустилась: проблема с OpenGL. Обновите драйвер видеокарты",
+                       "The picture did not start: a problem with OpenGL. Update the graphics driver"),
     "disc_titles":    ("Титры диска", "Disc titles"),
     "title_n":        ("Титр {0}", "Title {0}"),
     "main_film":      ("Основной фильм (самый длинный титр)", "Main film (the longest title)"),

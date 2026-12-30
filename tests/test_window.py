@@ -244,3 +244,48 @@ def test_menus_build(film, qapp):
         m = QMenu()
         fill(m)
         assert m.actions()
+
+
+def _new_gl(w):
+    """What Qt does when the window gets a new OpenGL context."""
+    old = w.video.ctx
+    w.video.makeCurrent()
+    w.video.initializeGL()
+    w.video.doneCurrent()
+    w.video.update()
+    assert w.video.ctx is not None and w.video.ctx is not old
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_a_new_opengl_context_keeps_the_film(film, qapp, paused):
+    """2.1.1: no exception, the picture comes back; the place, the tracks and the pause stay."""
+    w = film
+    w.mpv.aid, w.mpv.sid = 2, 2
+    w.mpv.pause = True
+    w.mpv.command("seek", 8, "absolute+exact")
+    assert pump(qapp, 10, lambda: abs((w._get("time-pos") or 0) - 8) < 0.2 and w._get("video-out-params"))
+    w.mpv.pause = paused
+    pump(qapp, 0.3)
+    for _ in range(2):
+        _new_gl(w)
+        assert pump(qapp, 10, lambda: w._back is None and w._get("vid") == 1 and w._get("video-out-params"))
+    pump(qapp, 0.5)
+    assert w._get("aid") == 2 and w._get("sid") == 2 and w.paused is paused
+    assert abs(w._get("time-pos") - 8) < 0.2 if paused else 8 < w._get("time-pos") < 15
+
+
+def test_a_new_opengl_context_with_a_silent_film(win, qapp, media, tmp_path):
+    from conftest import ff
+    p = str(tmp_path / "silent.mp4")
+    ff("-i", os.path.join(media, "plain.mp4"), "-map", "0:v", "-c", "copy", p)
+    win.open_paths([p])
+    assert pump(qapp, 15, lambda: win.duration > 0 and win._get("video-out-params"))
+    win.mpv.pause = True
+    win.mpv.command("seek", 5, "absolute+exact")
+    assert pump(qapp, 10, lambda: abs((win._get("time-pos") or 0) - 5) < 0.2)
+    pump(qapp, 0.3)
+    _new_gl(win)
+    assert pump(qapp, 10, lambda: win._back is None and win._get("path") == p and win._get("video-out-params")
+                and abs((win._get("time-pos") or 0) - 5) < 0.2)
+    pump(qapp, 0.5)
+    assert win.paused and win.path == p
