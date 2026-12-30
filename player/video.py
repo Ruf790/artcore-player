@@ -14,6 +14,8 @@ from .keys import mods_text
 class VideoWidget(QOpenGLWidget):
     frame = Signal()                     # mpv has a new frame (emitted from mpv's thread)
     ready = Signal()                     # the render context exists: files may be loaded now
+    restarting = Signal()                # 2.1.1: a new OpenGL context: the picture is about to be made anew
+    no_picture = Signal()                # 2.1.1: libmpv cannot draw with this OpenGL
     clicked = Signal()
     double_clicked = Signal()
     context_menu = Signal(QPoint)
@@ -46,6 +48,11 @@ class VideoWidget(QOpenGLWidget):
         def get_proc_address(_, name):
             addr = ctx.getProcAddress(name.decode() if isinstance(name, bytes) else name)
             return int(addr) if addr else 0
+        # 2.1.1: Qt may start the widget again with a new OpenGL context; mpv allows one render context at a time, so
+        # the old one goes first (an exception from here would take the whole program down)
+        if self.ctx is not None:
+            self.restarting.emit()
+            self._free_ctx()
         self._gpa = self._mpv.MpvGlGetProcAddressFn(get_proc_address)
         extra = {}
         if self.renderer == "gpu":
@@ -53,9 +60,14 @@ class VideoWidget(QOpenGLWidget):
             # skips a parameter it does not know. Without it libmpv takes gpu-next if it starts, otherwise gpu.
             self._mpv.MpvRenderParam.TYPES.setdefault("renderer", (23, str))
             extra["renderer"] = "gpu"
-        self.ctx = self._mpv.MpvRenderContext(self.player, "opengl",
-                                              opengl_init_params={"get_proc_address": self._gpa}, **extra)
-        self.ctx.update_cb = self._on_update
+        try:
+            self.ctx = self._mpv.MpvRenderContext(self.player, "opengl",
+                                                  opengl_init_params={"get_proc_address": self._gpa}, **extra)
+            self.ctx.update_cb = self._on_update
+        except Exception:
+            self._free_ctx()
+            self.no_picture.emit()
+            return
         self.ready.emit()
 
     def _on_update(self):
@@ -84,20 +96,25 @@ class VideoWidget(QOpenGLWidget):
             except Exception:
                 pass
 
+    def _free_ctx(self):
+        if self.ctx is None:
+            return
+        # python-mpv frees the old callback before mpv has got the new one: a frame of mpv's thread in between
+        # called freed memory (a rare crash when the player was closed). Held here until the context is gone.
+        held = getattr(self.ctx, "_update_fn_wrapper", None)
+        try:
+            self.ctx.update_cb = None
+            self.ctx.free()
+        except Exception:
+            pass
+        self.ctx = None
+        del held
+
     def shutdown(self):
         """Free the render context before mpv itself is terminated (with the GL context current)."""
         if self.ctx is not None:
             self.makeCurrent()
-            # python-mpv frees the old callback before mpv has got the new one: a frame of mpv's thread in between
-            # called freed memory (a rare crash when the player was closed). Held here until the context is gone.
-            held = getattr(self.ctx, "_update_fn_wrapper", None)
-            try:
-                self.ctx.update_cb = None
-                self.ctx.free()
-            except Exception:
-                pass
-            self.ctx = None
-            del held
+            self._free_ctx()
             self.doneCurrent()
 
     # ── mouse ─────────────────────────────────────────────────

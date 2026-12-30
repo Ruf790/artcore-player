@@ -3,7 +3,7 @@
 ; Expects the PyInstaller output in dist\ArtCorePlayer\.
 
 #define AppName      "ArtCore Player"
-#define AppVersion   "2.1.0"
+#define AppVersion   "2.1.1"
 #define AppPublisher "ArtCore"
 #define AppURL       "https://github.com/Ruf790/artcore-player"
 #define AppExe       "ArtCorePlayer.exe"
